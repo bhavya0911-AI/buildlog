@@ -12,7 +12,7 @@ Everything stays on your computer. Buildlog uploads nothing and needs no account
 
 Buildlog runs on macOS 12 or newer.
 
-1. Open the [Releases page](../../releases/latest).
+1. Open the [Releases page](https://github.com/shivendragt/buildlog/releases/latest).
 2. Download the file for your Mac:
    - **Apple Silicon** (M1, M2, M3, M4 and newer): `Buildlog-<version>-arm64.dmg`
    - **Intel**: `Buildlog-<version>-x64.dmg`
