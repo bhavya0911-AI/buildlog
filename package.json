@@ -1,0 +1,101 @@
+{
+  "name": "buildlog",
+  "productName": "Buildlog",
+  "version": "0.1.0",
+  "description": "A local development journal for your Claude Code and Antigravity sessions",
+  "license": "MIT",
+  "author": "shivendragt",
+  "homepage": "https://github.com/shivendragt/buildlog",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shivendragt/buildlog.git"
+  },
+  "private": true,
+  "type": "module",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "dev:dial": "BUILDLOG_DIALS=1 electron-vite dev",
+    "build": "npm run typecheck && electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "dist": "npm run build && electron-builder --mac --dir",
+    "release": "npm run build && electron-builder --mac dmg zip --arm64 --x64"
+  },
+  "devDependencies": {
+    "@base-ui/react": "^1.9.0",
+    "@fontsource/commit-mono": "^5.3.1",
+    "@shadcn/react": "^0.3.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@tiptap/core": "^3.35.2",
+    "@tiptap/extension-document": "^3.35.2",
+    "@tiptap/extension-heading": "^3.35.2",
+    "@tiptap/extension-list": "^3.35.2",
+    "@tiptap/extensions": "^3.35.2",
+    "@tiptap/pm": "^3.35.2",
+    "@tiptap/react": "^3.35.2",
+    "@tiptap/starter-kit": "^3.35.2",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "class-variance-authority": "^0.7.1",
+    "cmdk": "^1.1.1",
+    "cn": "^0.5.2",
+    "date-fns": "^4.4.0",
+    "dialkit": "^2.3.0",
+    "diff": "^9.0.0",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "lucide-react": "^1.90.0",
+    "motion": "^15.0.2",
+    "react": "^19.3.1",
+    "react-day-picker": "^10.0.2",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "shadcn": "^4.24.1",
+    "tailwindcss": "^4.3.5",
+    "tw-animate-css": "^1.4.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  },
+  "build": {
+    "appId": "local.buildlog.app",
+    "productName": "Buildlog",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**/*",
+      "src/renderer/src/assets/allo/OFL.txt",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        "dir"
+      ],
+      "identity": "-",
+      "hardenedRuntime": false,
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "minimumSystemVersion": "12.0"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Development"
+    },
+    "publish": null
+  }
+}

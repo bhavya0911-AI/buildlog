@@ -1,0 +1,215 @@
+/*
+ * Every theme beyond light and dark. Each builds on one of those two, and changes what it needs:
+ * Matcha ('daylight') on light, the rest on dark.
+ * They are not in a layer, so they win over the utilities they change.
+ */
+:root[data-theme='extra-dark'] {
+  --background: oklch(0 0 0);
+  --foreground: oklch(0.91 0.003 260);
+  --card: oklch(0.15 0.003 260);
+  --popover: oklch(0.185 0.004 260);
+  --primary: oklch(0.53 0.14 252);
+  --primary-foreground: oklch(0.99 0.003 260);
+  --button: oklch(1 0 0);
+  --button-hover: oklch(0.88 0.003 260);
+  --button-foreground: oklch(0 0 0);
+  --secondary: oklch(0.205 0.003 260);
+  --muted: oklch(0.17 0.003 260);
+  --muted-foreground: oklch(0.735 0.008 260);
+  --subtle: oklch(0.66 0.008 260);
+  --accent: oklch(0.21 0.003 260);
+  --border: oklch(1 0 0 / 12%);
+  --input: oklch(1 0 0 / 16%);
+  --ring: oklch(0.66 0.12 252);
+  --link: oklch(0.78 0.12 252);
+  --added-soft: oklch(0.2 0.035 154);
+  --removed-soft: oklch(0.2 0.04 24);
+  --sidebar: oklch(0 0 0);
+  --sidebar-foreground: oklch(0.79 0.008 260);
+  --sidebar-accent: oklch(0.215 0.005 260);
+  --sidebar-border: oklch(1 0 0 / 11%);
+}
+
+:root[data-theme='tiles'] {
+  --radius: 0.75rem;
+  --page: #26272a;
+  --panel-radius: 1.625rem;
+  --background: #000;
+  --foreground: #f4f4f2;
+  --card: #0e0e10;
+  --popover: #1b1b1d;
+  --primary: #1f6bff;
+  --primary-foreground: #fff;
+  --button: #ff3a1a;
+  --button-hover: #ff5e42;
+  --button-foreground: #000;
+  --secondary: #232326;
+  --muted: #1a1a1c;
+  --muted-foreground: #b4b4b8;
+  --subtle: #94949a;
+  --accent: #2a2a2d;
+  --destructive: #ff6a50;
+  --border: #ffffff1f;
+  --input: #ffffff33;
+  --ring: #5cb8ff;
+  --link: #5cb8ff;
+  --mark: #7a5c00;
+  --added: #2fe06a;
+  --added-soft: #07260f;
+  --removed: #ff6a50;
+  --removed-soft: #300d07;
+  --tone-build: #5cb8ff;
+  --tone-fix: #ff8c1a;
+  --tone-look: #ffd900;
+  --tone-ship: #2fe06a;
+  --tone-quiet: #94949a;
+  --sidebar: #000;
+  --sidebar-foreground: #d0d0d2;
+  --sidebar-accent: #1f1f22;
+  --sidebar-border: #ffffff1f;
+}
+
+:root[data-theme='daylight'] {
+  --radius: 0.75rem;
+  --page: #a4ecba;
+  --panel-radius: 1.75rem;
+  --foreground: #12211a;
+  --primary: #0b8a4f;
+  --primary-foreground: #fff;
+  --button: #12211a;
+  --button-hover: #2b3d34;
+  --secondary: #eef3f0;
+  --muted: #eff3f1;
+  --muted-foreground: #55645c;
+  --subtle: #5f6c65;
+  --accent: #e7efea;
+  --destructive: #c2300f;
+  --border: #dfe7e2;
+  --input: #cfdad4;
+  --ring: #14a863;
+  --shimmer: var(--ring);
+  --link: #0b7a46;
+  --mark: #ffe98a;
+  --added: #0b7043;
+  --added-soft: #def6e7;
+  --removed: #bf2f10;
+  --removed-soft: #ffe6e0;
+  --tone-build: #0a7f48;
+  --tone-fix: #9a5b00;
+  --tone-look: #0b748a;
+  --tone-ship: #12211a;
+  --tone-quiet: #62706a;
+  --sidebar: var(--page);
+  --sidebar-foreground: #1d4630;
+  --sidebar-accent: #c8f5d6;
+  --sidebar-border: #0d3a2226;
+}
+
+/* These fade their text, which is too faint here. */
+[data-theme='daylight'] [data-slot='tabs-trigger']:not([data-active], :hover) {
+  color: var(--muted-foreground);
+}
+
+/* The sidebar and the page are two panels on a coloured window. */
+:root:is([data-theme='tiles'], [data-theme='daylight']) {
+  & body,
+  & [data-slot='sidebar-wrapper'] {
+    background: var(--page);
+  }
+  & [data-slot='sidebar-container'] {
+    border: 0;
+    padding: 0.625rem 0 0.625rem 0.625rem;
+  }
+  & [data-slot='sidebar-inner'] {
+    border-radius: var(--panel-radius);
+    overflow: hidden;
+  }
+  & [data-slot='sidebar-inset'] {
+    height: calc(100svh - 1.25rem);
+    margin: 0.625rem;
+    border-radius: var(--panel-radius);
+  }
+}
+
+[data-theme='tiles'] {
+  & [data-slot='sidebar-menu-button'][data-active],
+  & [data-slot='sidebar-menu-sub-button'][data-active] {
+    background: var(--tone-fix);
+    color: #000;
+    font-weight: 600;
+    --subtle: #000;
+  }
+  /* The row's arrow and menu button sit on the same colour. */
+  & :is([data-slot='sidebar-inner'], [data-slot='sidebar'][data-mobile='true']) [data-active] ~ button {
+    color: #000;
+  }
+  & [data-variant='default'] > [data-slot='tabs-trigger'][data-active] {
+    background: var(--tone-look);
+    border-color: transparent;
+    color: #000;
+  }
+  & [data-bar] > span > span {
+    border-radius: 4px;
+  }
+  & [data-strip-frame] {
+    background: #ffffff1a;
+    box-shadow: inset 0 0 0 1.5px var(--foreground);
+  }
+  & [data-entry-mark] {
+    border-color: transparent;
+    background: currentColor;
+  }
+  & [data-entry-mark] > svg {
+    color: #000;
+  }
+}
+
+[data-theme='daylight'] {
+  /* In a narrow window the sidebar slides over the page instead. */
+  & :is([data-slot='sidebar-inner'], [data-slot='sidebar'][data-mobile='true']) {
+    --subtle: #1f4d34;
+    --muted-foreground: #1f4d34;
+    --muted: #c8f5d6;
+  }
+  & [data-slot='sidebar-group-label'] {
+    color: #1f4d34;
+  }
+  & [data-slot='sidebar-inset'] {
+    box-shadow: 0 1px 4px #0f5a3326, 0 6px 14px -6px #0f5a3340;
+  }
+  & [data-slot='sidebar-menu-button'][data-active],
+  & [data-slot='sidebar-menu-sub-button'][data-active] {
+    background: #fff;
+    font-weight: 600;
+  }
+  & [data-slot='tabs-list'][data-variant='default'],
+  & [data-variant='default'] > [data-slot='tabs-trigger'] {
+    border-radius: 999px;
+  }
+  & :is([data-slot='button'], [data-slot='alert-dialog-action'], [data-slot='alert-dialog-cancel'], [data-slot='dropdown-menu-trigger'], [data-slot='popover-trigger'], [data-slot='tooltip-trigger']):where(button),
+  & [data-slot='input-group']:not(:has(textarea)) {
+    border-radius: 999px;
+  }
+  /* Bars are large enough for brighter colours than text can use. */
+  & [data-bar],
+  & [data-mix] {
+    --tone-build: #17b26a;
+    --tone-fix: #eca400;
+    --tone-look: #31b6cf;
+    --tone-ship: #12211a;
+    --tone-quiet: #b3c1ba;
+  }
+  & [data-bar] > span > span {
+    border-radius: 999px;
+  }
+  & [data-strip-frame] {
+    border-radius: 11px;
+    border: 1px solid #fffffff2;
+    background: linear-gradient(124.1deg, #4ac38b38 18.87%, #4ac38b14 61%, #4ac38b2e 95.48%);
+    box-shadow: -1px -1px 6px 0 #087d4714, 0 3px 10px 0 #087d4742, inset -1px -3px 3px 0 #4ac38b6b, inset 1px 2px 1px -1px #ffffffd9;
+  }
+  & [data-entry-mark] {
+    border-color: transparent;
+    background: color-mix(in oklab, currentColor 13%, #fff);
+  }
+}

@@ -1,0 +1,173 @@
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { SidebarInset, SidebarProvider, useSidebar } from '@/components/ui/sidebar'
+import { toast, Toaster } from '@/components/ui/toast'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { AppSidebar } from '@/components/app-sidebar'
+import { ErrorBoundary } from '@/components/error-boundary'
+import { DeleteDialog, type DeleteTarget } from '@/components/delete-dialog'
+import { RenameDialog, type RenameTarget } from '@/components/rename-dialog'
+import { Home } from '@/components/home'
+import { ProjectView, type ProjectTab } from '@/components/project/project-view'
+import { SearchPalette } from '@/components/search-palette'
+import { SessionView } from '@/components/session/session-view'
+import type { JumpTarget } from '@/components/session/timeline'
+import { ResizeHandle, usePanelWidth } from '@/components/resize-handle'
+import { UsagePage } from '@/components/usage/usage-page'
+import { SettingsDialog } from '@/components/settings-dialog'
+import { NewSession } from '@/components/chat/new-session'
+import { errorText, onJobEnd, stopJob } from '@/hooks/use-ai-job'
+import { useClaude, useProjects, useSettings, useSyncStatus, useTheme, useTick } from '@/hooks/use-data'
+
+const Dials = __DIALKIT__ ? lazy(() => import('@/dev/dials')) : null
+
+export function App() {
+  const { projects, error, arrange, rename: saveName } = useProjects()
+  const sync = useSyncStatus()
+  const { settings, update, addRoot, remember } = useSettings()
+  const { status: claude, check } = useClaude()
+  const [sessionId, setSessionId] = useState<string | null>(null)
+  const [projectId, setProjectId] = useState<string | null>(null)
+  const [projectTab, setProjectTab] = useState<ProjectTab>('sessions')
+  const [starting, setStarting] = useState<{ project: string | null } | null>(null)
+  const [startOn, setStartOn] = useState<'chat' | 'timeline'>('chat')
+  const [usage, setUsage] = useState(false)
+  const sidebar = usePanelWidth('sidebar', 268, 208, 420)
+  const [jump, setJump] = useState<JumpTarget | null>(null)
+  const [searching, setSearching] = useState(false)
+  const [configuring, setConfiguring] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null)
+  const [renaming, setRenaming] = useState<RenameTarget | null>(null)
+  useTheme(settings?.theme)
+  useTick(30_000)
+
+  const sessions = useMemo(() => new Map(projects?.flatMap((p) => p.sessions).map((s) => [s.id, s])), [projects])
+  const session = sessionId ? sessions.get(sessionId) : undefined
+
+  const project = session ? undefined : projects?.find((p) => p.id === projectId)
+  const openProject = useCallback((id: string, tab?: ProjectTab) => {
+    setUsage(false)
+    setStarting(null)
+    setSessionId(null)
+    setProjectId(id)
+    if (tab) setProjectTab(tab)
+  }, [])
+
+  // A story takes minutes, so people move on. Tell them when it is ready.
+  useEffect(() => onJobEnd((key, phase) => {
+    const id = key.startsWith('story:') ? key.slice(6) : null
+    const owner = projects?.find((p) => p.id === id)
+    if (!owner || project?.id === id) return
+    toast.add({
+      title: phase === 'done' ? `The story of ${owner.name} is ready` : `The story of ${owner.name} was not finished`,
+      type: phase === 'done' ? 'success' : 'error',
+      actionProps: { children: 'Open', onClick: () => openProject(owner.id, 'story') },
+    })
+  }), [projects, project?.id, openProject])
+
+  const open = useCallback((id: string, entryId?: string, query?: string) => {
+    setUsage(false)
+    setStarting(null)
+    setStartOn(entryId ? 'timeline' : 'chat')
+    setSessionId(id)
+    setJump(entryId ? { entryId, nonce: Date.now(), query } : null)
+  }, [])
+
+  const move = (id: string | null, ids: string[]) =>
+    void arrange(id, ids).catch((e) => toast.add({ title: 'The new order was not saved', description: errorText(e), type: 'error' }))
+
+  const rename = async (target: RenameTarget, name: string) => {
+    try {
+      await saveName('project' in target ? 'project' : 'session', 'project' in target ? target.project.id : target.session.id, name)
+      toast.add({ title: 'project' in target ? 'Project renamed' : 'Session renamed', type: 'success' })
+    } catch (e) {
+      toast.add({ title: 'That was not renamed', description: errorText(e), type: 'error' })
+    }
+  }
+
+  const remove = async (target: DeleteTarget) => {
+    const gone = 'project' in target ? target.project.sessions : [target.session]
+    const owner = 'project' in target ? target.project.id : target.session.projectId
+    // Leave the page first. A plan saves its last words on the way out, and that has to come before the delete.
+    flushSync(() => {
+      if ('project' in target && projectId === owner) setProjectId(null)
+      if (gone.some((s) => s.id === sessionId)) {
+        setSessionId(null)
+        setProjectId('project' in target ? null : owner)
+      }
+    })
+    for (const s of gone) for (const kind of ['doc', 'ask']) stopJob(`${kind}:${s.id}`)
+    if ('project' in target) stopJob(`story:${owner}`)
+    try {
+      await ('project' in target ? window.buildlog.deleteProject(owner) : window.buildlog.deleteSession(target.session.id))
+      toast.add({ title: 'project' in target ? `${target.project.name} deleted` : 'Session deleted', type: 'success' })
+    } catch (e) {
+      toast.add({ title: 'That was not deleted', description: errorText(e), type: 'error' })
+    }
+  }
+
+  const syncAll = async () => {
+    setSyncing(true)
+    try {
+      await window.buildlog.syncNow()
+      toast.add({ title: 'Everything is up to date', type: 'success' })
+    } catch {
+      toast.add({ title: 'Sync did not finish', description: 'Try again in a moment.', type: 'error' })
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey)) return
+      if (event.key === 'n') {
+        setUsage(false)
+        setStarting({ project: null })
+      } else if (event.key === 'k') setSearching((v) => !v)
+      else if (event.key === ',') setConfiguring(true)
+      else return
+      event.preventDefault()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  return (
+    <TooltipProvider delay={450}>
+      <SidebarProvider className="h-svh min-h-0" style={{ '--sidebar-width': `${sidebar.width}px` } as React.CSSProperties}>
+        <SidebarEdge panel={sidebar} />
+        <AppSidebar usage={usage} onUsage={() => setUsage(true)} projects={projects} activeSession={usage || starting ? null : (session?.id ?? null)} activeProject={usage || starting ? null : (project?.id ?? null)} home={!usage && !starting && !session && !project} starting={!usage && starting !== null} onNew={() => { setUsage(false); setStarting({ project: session?.projectId ?? project?.id ?? null }) }} sync={sync} onHome={() => { setUsage(false); setStarting(null); setSessionId(null); setProjectId(null) }} onOpen={open} onOpenProject={openProject} onArrange={move} onRename={setRenaming} onDelete={setDeleting} onSearch={() => setSearching(true)} onSettings={() => setConfiguring(true)} />
+        <SidebarInset className="h-svh min-w-0 overflow-hidden">
+          <ErrorBoundary resetKey={usage ? 'usage' : starting ? 'new' : session ? `s:${session.id}` : project ? `p:${project.id}` : 'home'}>
+            {usage ? (
+              <UsagePage projects={projects} onOpen={(id) => open(id)} />
+            ) : starting && projects && settings ? (
+              <NewSession projects={projects} projectId={starting.project} claude={claude} options={settings.chat} models={settings.chatModels} onOptions={(chat) => remember({ chat })} onCheckClaude={() => void check(true)} onStarted={(id) => open(id)} />
+            ) : session ? (
+              <SessionView key={session.id} onUsage={() => setUsage(true)} session={session} parentTitle={session.forkedFrom ? (sessions.get(session.forkedFrom)?.title ?? null) : null} jump={jump} claude={claude} startOn={startOn} settings={settings} onChatOptions={(chat) => remember({ chat })} onCheckClaude={() => void check(true)} onOpenSession={open} onOpenProject={() => openProject(session.projectId)} />
+            ) : project ? (
+              <ProjectView key={project.id} project={project} tab={projectTab} onTab={setProjectTab} claude={claude} onCheckClaude={() => void check(true)} onNew={() => setStarting({ project: project.id })} onOpen={open} />
+            ) : (
+              <Home projects={projects} error={error} sync={sync} syncing={syncing} onSync={() => void syncAll()} onOpen={open} onAddRoot={() => void addRoot()} />
+            )}
+          </ErrorBoundary>
+        </SidebarInset>
+      </SidebarProvider>
+      <SearchPalette open={searching} projects={projects} onOpenChange={setSearching} onOpen={open} />
+      <SettingsDialog open={configuring} onOpenChange={setConfiguring} settings={settings} onUpdate={(patch) => void update(patch)} onAddRoot={() => void addRoot()} sync={sync} claude={claude} onCheckClaude={() => void check(true)} />
+      <DeleteDialog target={deleting} onClose={() => setDeleting(null)} onDelete={(target) => void remove(target)} />
+      <RenameDialog target={renaming} onClose={() => setRenaming(null)} onRename={(target, name) => void rename(target, name)} />
+      <Toaster />
+      {Dials && <Suspense><Dials /></Suspense>}
+    </TooltipProvider>
+  )
+}
+
+/** Where the sidebar ends, while it is open beside the page. */
+function SidebarEdge({ panel }: { panel: ReturnType<typeof usePanelWidth> }) {
+  const { state, isMobile } = useSidebar()
+  if (isMobile || state !== 'expanded') return null
+  return <ResizeHandle label="Resize sidebar" panel={panel} side="left" className="fixed inset-y-0 -translate-x-1/2" style={{ left: 'var(--sidebar-width)' }} />
+}

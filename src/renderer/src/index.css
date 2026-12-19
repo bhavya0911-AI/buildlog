@@ -1,0 +1,366 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource/commit-mono/400.css";
+@import "./themes.css";
+
+@font-face {
+  font-family: 'Allo';
+  src: url('./assets/allo/AlloVariableFriendly.woff2') format('woff2');
+  font-weight: 100 900;
+}
+@font-face {
+  font-family: 'Allo';
+  src: url('./assets/allo/Allo-Oblique.woff2') format('woff2');
+  font-weight: 400;
+  font-style: italic;
+}
+@font-face {
+  font-family: 'Allo';
+  src: url('./assets/allo/Allo-SemiBoldOblique.woff2') format('woff2');
+  font-weight: 600;
+  font-style: italic;
+}
+
+@custom-variant dark (&:is(.dark *));
+@custom-variant short (@media (max-height: 42rem));
+
+@theme {
+  /* A desktop-density scale: one step smaller than Tailwind's web defaults. */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.375rem;
+  --text-lg: 1rem;
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.625rem;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+@theme inline {
+  --font-sans: 'Allo', system-ui, sans-serif;
+  --font-mono: 'Commit Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  --font-heading: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  /* Buildlog additions */
+  --color-button: var(--button);
+  --color-button-hover: var(--button-hover);
+  --color-button-foreground: var(--button-foreground);
+  --color-subtle: var(--subtle);
+  --color-link: var(--link);
+  --color-mark: var(--mark);
+  --color-added: var(--added);
+  --color-added-soft: var(--added-soft);
+  --color-removed: var(--removed);
+  --color-removed-soft: var(--removed-soft);
+  --color-tone-build: var(--tone-build);
+  --color-tone-fix: var(--tone-fix);
+  --color-tone-look: var(--tone-look);
+  --color-tone-ship: var(--tone-ship);
+  --color-tone-quiet: var(--tone-quiet);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  --radius: 0.5rem;
+  --time-column: 3.5rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.23 0.008 255);
+  --card: oklch(1 0 0);
+  --card-foreground: var(--foreground);
+  --popover: oklch(1 0 0);
+  --popover-foreground: var(--foreground);
+  --primary: oklch(0.5 0.15 252);
+  --primary-foreground: oklch(0.99 0.003 252);
+  --button: oklch(0.23 0.008 255);
+  --button-hover: oklch(0.34 0.008 255);
+  --button-foreground: oklch(1 0 0);
+  --secondary: oklch(0.962 0.003 255);
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.968 0.003 255);
+  --muted-foreground: oklch(0.49 0.011 255);
+  --subtle: oklch(0.545 0.01 255);
+  --accent: oklch(0.955 0.004 255);
+  --accent-foreground: var(--foreground);
+  --destructive: oklch(0.54 0.19 26);
+  --border: oklch(0.915 0.004 255);
+  --input: oklch(0.89 0.005 255);
+  --ring: oklch(0.62 0.13 252);
+  --shimmer: var(--primary);
+  /* Under a chat box while you type in it. */
+  --focus-shadow: color-mix(in oklab, var(--foreground) 20%, transparent);
+  --link: oklch(0.49 0.15 252);
+  --mark: oklch(0.93 0.07 95);
+  --added: oklch(0.48 0.12 152);
+  --added-soft: oklch(0.965 0.028 152);
+  --removed: oklch(0.53 0.17 24);
+  --removed-soft: oklch(0.967 0.018 24);
+  --tone-build: oklch(0.52 0.14 252);
+  --tone-fix: oklch(0.56 0.13 55);
+  --tone-look: oklch(0.54 0.14 305);
+  --tone-ship: oklch(0.51 0.11 160);
+  --tone-quiet: oklch(0.55 0.01 255);
+  --sidebar: oklch(0.977 0.002 255);
+  --sidebar-foreground: oklch(0.36 0.009 255);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: oklch(0.935 0.005 255);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: oklch(0.918 0.004 255);
+  --sidebar-ring: var(--ring);
+}
+
+.dark {
+  --background: oklch(0.205 0.005 260);
+  --foreground: oklch(0.93 0.004 255);
+  --card: oklch(0.23 0.005 260);
+  --popover: oklch(0.25 0.006 260);
+  --primary: oklch(0.56 0.14 252);
+  --primary-foreground: oklch(0.995 0.002 252);
+  --button: oklch(1 0 0);
+  --button-hover: oklch(0.89 0.003 255);
+  --button-foreground: oklch(0.205 0.005 260);
+  --secondary: oklch(0.275 0.006 260);
+  --muted: oklch(0.25 0.005 260);
+  --muted-foreground: oklch(0.715 0.01 258);
+  --subtle: oklch(0.645 0.01 258);
+  --accent: oklch(0.28 0.007 260);
+  --destructive: oklch(0.71 0.15 24);
+  --border: oklch(1 0 0 / 8.5%);
+  --input: oklch(1 0 0 / 13%);
+  --ring: oklch(0.65 0.13 252);
+  --shimmer: #fff;
+  --focus-shadow: oklch(0 0 0 / 50%);
+  --link: oklch(0.76 0.1 250);
+  --mark: oklch(0.46 0.08 90);
+  --added: oklch(0.78 0.12 154);
+  --added-soft: oklch(0.275 0.032 154);
+  --removed: oklch(0.75 0.12 24);
+  --removed-soft: oklch(0.275 0.035 24);
+  --tone-build: oklch(0.74 0.11 250);
+  --tone-fix: oklch(0.79 0.11 65);
+  --tone-look: oklch(0.77 0.1 305);
+  --tone-ship: oklch(0.77 0.1 160);
+  --tone-quiet: oklch(0.66 0.01 258);
+  --sidebar: oklch(0.18 0.005 260);
+  --sidebar-foreground: oklch(0.78 0.008 258);
+  --sidebar-accent: oklch(0.265 0.007 260);
+  --sidebar-border: oklch(1 0 0 / 7%);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+    font-synthesis: none;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    @apply overflow-hidden bg-background text-base text-foreground;
+    /* Allo draws a typed -> as an arrow. Transcripts are shown as they were written. */
+    font-feature-settings: 'calt', 'kern', 'clig' 0;
+  }
+  ::selection {
+    background: oklch(from var(--primary) l c h / 22%);
+  }
+  kbd, code, pre {
+    font-feature-settings: normal;
+  }
+}
+
+/* The window is dragged by its header. Controls inside stay clickable. */
+@utility titlebar {
+  -webkit-app-region: drag;
+  & :is(button, a, input, textarea, [role='tab'], [role='button'], [data-no-drag]) {
+    -webkit-app-region: no-drag;
+  }
+}
+
+@utility scroll-area {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: oklch(from var(--foreground) l c h / 16%) transparent;
+}
+
+/* For a header above a scroll-area: reserves the same space, so both end at the same place. */
+@utility scroll-area-header {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
+
+/* As large as --size, or smaller if --letters of them would not fit the container. */
+@utility fit-text {
+  font-size: min(var(--size), 100cqi / (var(--letters) * 0.56));
+}
+
+/* Off-screen rows are not laid out or painted, which keeps very long sessions quick. */
+@utility defer-paint {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 7rem;
+}
+
+/* The page of a plan. The editor draws these elements, so they are styled here instead of with classes. */
+@layer components {
+  .plan {
+    @apply text-base leading-6 whitespace-pre-wrap wrap-break-word outline-none;
+    min-height: 6rem;
+    padding-bottom: 0.75rem;
+    font-variant-ligatures: none;
+
+    > p { @apply py-1; }
+    h2 { @apply pt-5 pb-1 text-lg font-semibold; }
+    > :first-child { @apply pt-0; }
+    ul, ol { @apply m-0 p-0; }
+    li { @apply relative list-none; }
+    .plan-task, ul:not([data-type='taskList']) > li, ol > li { @apply py-[3px]; }
+    li > .plan-task { @apply flex items-start gap-2.5; }
+    .plan-item-body { @apply min-w-0 flex-1; }
+    ul:not([data-type='taskList']) > li, ol > li { @apply pl-6.5; }
+    ul:not([data-type='taskList']) > li::before { @apply absolute bg-subtle; content: ''; top: 0.8125rem; left: 0.375rem; width: 4px; height: 4px; border-radius: 9999px; }
+    ol { counter-reset: plan; }
+    ol > li { counter-increment: plan; }
+    ol > li::before { @apply absolute left-0 text-muted-foreground tabular-nums; content: counter(plan) '.'; }
+    /* Details, under the item's own line. */
+    li p ~ p { @apply text-muted-foreground; }
+    .plan-task[data-checked] > .plan-item-body > * > p { @apply text-subtle line-through; }
+    li ul, li ol { @apply mt-0.5; }
+
+    a { @apply text-link underline-offset-2 hover:underline; }
+    strong { @apply font-semibold; }
+    code { @apply rounded-[4px] bg-muted px-1 py-px font-mono text-[0.9em]; }
+    pre { @apply my-2 overflow-x-auto rounded-lg border bg-muted/50 p-3 text-xs; }
+    pre code { @apply bg-transparent p-0; }
+    blockquote { @apply my-2 border-l-2 pl-3 text-muted-foreground; }
+    hr { @apply my-5 border-t; }
+
+    .is-empty::before { @apply pointer-events-none float-left h-0 text-subtle; content: attr(data-placeholder); }
+    .ProseMirror-selectednode { @apply rounded-md bg-accent outline-none; }
+    .ProseMirror-trailingBreak { display: inline; }
+  }
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+@utility animate-reveal {
+  animation: reveal 180ms var(--ease-out);
+}
+
+@keyframes arrive {
+  from {
+    background-color: oklch(from var(--primary) l c h / 12%);
+  }
+}
+@utility animate-arrive {
+  animation: arrive 1400ms ease;
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.35;
+  }
+}
+@utility animate-breathe {
+  animation: breathe 2s ease-in-out infinite;
+}
+
+@keyframes shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0% 0; }
+}
+@utility animate-shimmer {
+  background: linear-gradient(105deg, var(--muted-foreground) 0%, var(--muted-foreground) 34%, var(--shimmer, var(--foreground)) 50%, var(--muted-foreground) 66%, var(--muted-foreground) 100%);
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: shimmer 2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+  .animate-shimmer {
+    background: none;
+    color: var(--muted-foreground);
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
+/* While a panel edge is dragged, widths follow the pointer at once and text is not selected. */
+:root[data-resizing] {
+  cursor: col-resize;
+  user-select: none;
+  & [data-slot='sidebar-gap'], & [data-slot='sidebar-container'] {
+    transition: none;
+  }
+}
+
+/* The session details popup. It grows out of its button, then the bar fills and the counts follow. */
+.details-pop {
+  animation: none;
+  transform-origin: var(--transform-origin);
+  transition: opacity 200ms var(--ease-out), transform 240ms var(--ease-out), filter 200ms var(--ease-out);
+}
+.details-pop[data-starting-style] { opacity: 0; transform: translateY(-4px) scale(0.96); filter: blur(2px); }
+.details-pop[data-ending-style] { opacity: 0; transform: scale(0.98); filter: none; transition-duration: 130ms; }
+.details-pop[data-open] .details-bar { animation: details-fill 420ms var(--ease-out) 70ms both; }
+.details-pop[data-open] .details-item { animation: details-rise 260ms var(--ease-out) both; animation-delay: calc(120ms + var(--i) * 40ms); }
+@keyframes details-fill { from { clip-path: inset(0 100% 0 0 round 999px); } to { clip-path: inset(0 0 0 0 round 999px); } }
+@keyframes details-rise { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .details-pop { transition: opacity 160ms ease; }
+  .details-pop[data-starting-style], .details-pop[data-ending-style] { transform: none; filter: none; }
+  .details-pop[data-open] .details-bar { animation: none; }
+  .details-pop[data-open] .details-item { animation-name: details-fade; }
+  @keyframes details-fade { from { opacity: 0; } }
+}
