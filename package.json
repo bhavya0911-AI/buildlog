@@ -5,10 +5,10 @@
   "description": "A local development journal for your Claude Code and Antigravity sessions",
   "license": "MIT",
   "author": "shivendragt",
-  "homepage": "https://github.com/shivendragt/buildlog",
+  "homepage": "https://github.com/shivendragt-design/buildlog",
   "repository": {
     "type": "git",
-    "url": "https://github.com/shivendragt/buildlog.git"
+    "url": "https://github.com/shivendragt-design/buildlog.git"
   },
   "private": true,
   "type": "module",
