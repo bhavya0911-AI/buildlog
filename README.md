@@ -1,4 +1,6 @@
-# Buildlog
+<p align="center"><img src="docs/images/logo.png" width="128" height="128" alt="Buildlog logo"></p>
+
+<h1 align="center">Buildlog</h1>
 
 A development journal for your AI coding sessions. Buildlog reads the history that Claude Code and Antigravity already keep on your computer and turns each session into a timeline: what you asked, what the agent did, which files changed, and how it turned out.
 
