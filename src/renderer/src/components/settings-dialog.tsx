@@ -6,9 +6,10 @@ import { Field, FieldContent, FieldDescription, FieldLabel, FieldLegend, FieldSe
 import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { ThemePicker } from '@/components/theme-picker'
 import { bytes, count, middleTruncate } from '@/lib/format'
-import { isPanelTheme, type ClaudeStatus, type DataInfo, type Settings, type SyncStatus } from '@shared/types'
+import { isPanelTheme, type ClaudeStatus, type DataInfo, type ProviderStatus, type SessionApp, type Settings, type SyncStatus } from '@shared/types'
 
 interface SettingsDialogProps {
   open: boolean
@@ -23,8 +24,29 @@ interface SettingsDialogProps {
 
 export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRoot, sync, claude, onCheckClaude }: SettingsDialogProps) {
   const [info, setInfo] = useState<DataInfo | null>(null)
+  const [providers, setProviders] = useState<Partial<Record<'antigravity' | 'chatgpt', ProviderStatus | null>>>({})
+  const [connecting, setConnecting] = useState<'antigravity' | 'chatgpt' | null>(null)
+  const checkProviders = () => {
+    setProviders({ antigravity: null, chatgpt: null })
+    void window.buildlog.providerStatus('antigravity').then((s) => setProviders((p) => ({ ...p, antigravity: s })))
+    void window.buildlog.providerStatus('chatgpt').then((s) => setProviders((p) => ({ ...p, chatgpt: s })))
+  }
+  const connect = async (agent: 'antigravity' | 'chatgpt') => {
+    setConnecting(agent)
+    try {
+      const next = await window.buildlog.connectProvider(agent)
+      setProviders((p) => ({ ...p, [agent]: next }))
+    } catch (e) {
+      setProviders((p) => ({ ...p, [agent]: { agent, state: 'error', message: e instanceof Error ? e.message : 'Sign in failed.' } }))
+    } finally {
+      setConnecting(null)
+    }
+  }
   useEffect(() => {
-    if (open) void window.buildlog.getDataInfo().then(setInfo)
+    if (open) {
+      void window.buildlog.getDataInfo().then(setInfo)
+      checkProviders()
+    }
   }, [open])
   const [restoring, setRestoring] = useState(false)
   const restore = async () => {
@@ -52,6 +74,16 @@ export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRo
               <FieldLegend variant="label" className="mb-0">Appearance</FieldLegend>
               <ThemePicker theme={settings.theme} onChange={(theme) => onUpdate({ theme })} />
             </FieldSet>
+            <Field orientation="horizontal">
+              <FieldContent>
+                <FieldLabel>Start page</FieldLabel>
+                <FieldDescription>Which main view Buildlog opens on.</FieldDescription>
+              </FieldContent>
+              <ToggleGroup aria-label="Start page" variant="outline" size="sm" spacing={0} value={[settings.startPage ?? 'plans']} onValueChange={(v) => v[0] && onUpdate({ startPage: v[0] as 'plans' | 'sessions' })}>
+                <ToggleGroupItem value="plans">Plans</ToggleGroupItem>
+                <ToggleGroupItem value="sessions">All sessions</ToggleGroupItem>
+              </ToggleGroup>
+            </Field>
             {isPanelTheme(settings.theme) && (
               <Field orientation="horizontal">
                 <FieldContent>
@@ -106,6 +138,35 @@ export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRo
               </FieldContent>
               <Button variant="outline" size="sm" onClick={onCheckClaude} disabled={!claude}>{claude ? <RefreshCwIcon data-icon="inline-start" /> : <Spinner data-icon="inline-start" />}Check again</Button>
             </Field>
+            {(['antigravity', 'chatgpt'] as const).map((agent: Exclude<SessionApp, 'claude'>) => {
+              const status = providers[agent]
+              const label = agent === 'antigravity' ? 'Antigravity' : 'ChatGPT (Codex)'
+              const busy = connecting === agent
+              return (
+                <Field key={agent} orientation="horizontal">
+                  <FieldContent>
+                    <FieldLabel>{label}</FieldLabel>
+                    <FieldDescription>
+                      {!status ? 'Checking the connection.' : status.state === 'ready' ? 'Connected and ready for chat and limit checks.' : status.message}
+                    </FieldDescription>
+                  </FieldContent>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {status?.state === 'signed-out' && (
+                      <Button size="sm" disabled={busy} onClick={() => void connect(agent)}>
+                        {busy && <Spinner data-icon="inline-start" />}
+                        {busy ? 'Signing in…' : 'Sign in'}
+                      </Button>
+                    )}
+                    <Button variant="outline" size="sm" onClick={() => {
+                      setProviders((p) => ({ ...p, [agent]: null }))
+                      void window.buildlog.providerStatus(agent).then((s) => setProviders((p) => ({ ...p, [agent]: s })))
+                    }} disabled={!status || busy}>
+                      {status ? <RefreshCwIcon data-icon="inline-start" /> : <Spinner data-icon="inline-start" />}Check again
+                    </Button>
+                  </div>
+                </Field>
+              )
+            })}
           </Group>
           <Separator />
           <Group>

@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import type { T3Summary } from '@shared/usage'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { fullDate, tokenCount } from '@/lib/format'
-import { lastDays, usageTotals } from '@/lib/usage'
+import { fullDate, tokenCount, whole } from '@/lib/format'
+import { lastDays, lastHours, usageTotals } from '@/lib/usage'
 import { Days } from './usage-days'
 
 const providerName = (name: string) => ({ codex: 'ChatGPT (Codex)', antigravity: 'Antigravity', claude: 'Claude' }[name] ?? name)
@@ -16,10 +16,14 @@ export function T3Overview({ summary }: { summary: T3Summary }) {
   const provider = providers.includes(picked) ? picked : 'all'
   const end = localDay(summary.until)
   const length = 1 + Math.round((end - localDay(summary.since)) / 86_400_000)
-  const days = lastDays(span === 'full' ? length : Math.min(length, Number(span)), end)
-  const buckets = summary.buckets.filter((b) => (provider === 'all' || provider === b.provider) && localDay(b.day) >= days[0]! && localDay(b.day) <= end)
+  const hourly = length === 1 || span === '1'
+  const days = hourly ? lastHours(end) : lastDays(span === 'full' ? length : Math.min(length, Number(span)), end)
+  const from = hourly ? end : days[0]!
+  const buckets = summary.buckets.filter((b) => (provider === 'all' || provider === b.provider) && localDay(b.day) >= from && localDay(b.day) <= end)
   const totals = usageTotals(buckets)
-  const rows = buckets.map((b) => ({ sessionId: b.provider, ts: localDay(b.day), tokens: b.tokens }))
+  const rows = hourly
+    ? (summary.dayHours ?? []).filter((b) => provider === 'all' || b.provider === provider).map((b) => ({ sessionId: b.provider, ts: b.ts, tokens: b.tokens }))
+    : buckets.map((b) => ({ sessionId: b.provider, ts: localDay(b.day), tokens: b.tokens }))
   const groups = new Map<string, typeof buckets>()
   for (const bucket of buckets) {
     const key = JSON.stringify([bucket.provider, bucket.model])
@@ -30,7 +34,7 @@ export function T3Overview({ summary }: { summary: T3Summary }) {
     .map((group) => ({ ...usageTotals(group), model: group[0]!.model, provider: group[0]!.provider }))
     .sort((a, b) => b.total - a.total)
   const metrics = [
-    ['Total tokens', totals.total.toLocaleString()],
+    ['Total tokens', whole(totals.total)],
     ['Estimated cost', dollars(totals.cost)],
     ['Cache savings', dollars(totals.savings)],
     ['Cache hit rate', totals.cacheRate === null ? '—' : (totals.cacheRate * 100).toFixed(1) + '%'],
@@ -47,24 +51,27 @@ export function T3Overview({ summary }: { summary: T3Summary }) {
             <ToggleGroupItem value="all">All providers</ToggleGroupItem>
             {providers.map((id) => <ToggleGroupItem key={id} value={id}>{providerName(id)}</ToggleGroupItem>)}
           </ToggleGroup>
-          <ToggleGroup aria-label="T3 period" variant="outline" size="sm" spacing={0} value={[span]} onValueChange={(v) => v[0] && setSpan(String(v[0]))}>
-            {[1, 7, 30, 90].filter((n) => n < length).map((n) => <ToggleGroupItem key={n} value={String(n)}>{n === 1 ? 'Last day' : n + ' days'}</ToggleGroupItem>)}
-            <ToggleGroupItem value="full">{length} days</ToggleGroupItem>
+          <ToggleGroup aria-label="T3 period" variant="outline" size="sm" spacing={0} value={[hourly ? '1' : span]} onValueChange={(v) => v[0] && setSpan(String(v[0]))}>
+            {[1, 7, 30, 90].filter((n) => (n === 1 ? n <= length : n < length)).map((n) => <ToggleGroupItem key={n} value={String(n)}>{n === 1 ? 'Last day' : n + ' days'}</ToggleGroupItem>)}
+            {length > 1 && <ToggleGroupItem value="full">{length} days</ToggleGroupItem>}
           </ToggleGroup>
         </div>
-        <div className="text-xs text-muted-foreground">{new Date(days[0]!).toLocaleDateString()} – {new Date(end).toLocaleDateString()} · {summary.zone} · T3 snapshot from {fullDate(summary.at)}</div>
+        <div className="text-xs text-muted-foreground">{new Date(from).toLocaleDateString()} – {new Date(end).toLocaleDateString()} · {summary.zone} · T3 snapshot from {fullDate(summary.at)}</div>
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           {metrics.map(([label, value]) => <div key={label}><h2 className="text-sm text-muted-foreground">{label}</h2><p className="mt-1 text-xl font-semibold tabular-nums">{value}</p></div>)}
         </div>
-        <Days rows={rows} days={days} aggregate />
+        <Days rows={rows} days={days} unit={hourly ? 'hour' : 'day'} aggregate />
+        {hourly && totals.total > 0 && rows.length === 0 && (
+          <p className="text-xs text-muted-foreground">Hourly detail is not available for this day (local usage cache entries were not found).</p>
+        )}
         <div className="grid grid-cols-3 gap-3 rounded-lg border p-4 text-sm sm:grid-cols-5">
-          {categories.map(([label, n]) => <div key={label}><div className="text-xs text-muted-foreground">{label}</div><div className="mt-1 font-medium tabular-nums">{n.toLocaleString()}</div></div>)}
+          {categories.map(([label, n]) => <div key={label}><div className="text-xs text-muted-foreground">{label}</div><div className="mt-1 font-medium tabular-nums">{whole(n)}</div></div>)}
         </div>
         <table className="w-full text-right text-sm tabular-nums">
           <thead className="text-xs text-muted-foreground"><tr><th className="pb-2 text-left font-medium">Model</th><th>Cache read</th><th>Output</th><th>Total tokens</th><th>Est. cost</th></tr></thead>
           <tbody>{models.map((m) => <tr key={JSON.stringify([m.provider, m.model])} className="border-t">
             <td className="py-3 text-left"><div className="font-medium">{m.model}</div><span className="text-xs text-muted-foreground">{providerName(m.provider)}</span></td>
-            <td>{tokenCount(m.tokens.reused)}</td><td>{tokenCount(m.tokens.written)}</td><td>{m.total.toLocaleString()}</td><td>{dollars(m.cost)}</td>
+            <td>{tokenCount(m.tokens.reused)}</td><td>{tokenCount(m.tokens.written)}</td><td>{whole(m.total)}</td><td>{dollars(m.cost)}</td>
           </tr>)}</tbody>
         </table>
         <p className="text-xs leading-relaxed text-muted-foreground">

@@ -19,7 +19,7 @@ import { Fact, Facts, TitleBar, TitleBarRow } from '@/components/title-bar'
 import { newPlace } from '@/hooks/use-place'
 import { useAiJob } from '@/hooks/use-ai-job'
 import { useEntries } from '@/hooks/use-data'
-import { count, fullDate, range } from '@/lib/format'
+import { count, fullDate, range, whole } from '@/lib/format'
 import { roughTime, sessionFacts } from '@/lib/session-facts'
 import { cn } from '@/lib/utils'
 import type { ChatOptions } from '@shared/chat'
@@ -185,7 +185,7 @@ export function SessionView({ session, parentTitle, jump, claude, settings, onCh
           <AlertDialogHeader>
             <AlertDialogTitle>Send this session to Claude?</AlertDialogTitle>
             <AlertDialogDescription>
-              Its history, about {confirm && `${Math.max(1, Math.round(confirm.approxTokens / 1000)).toLocaleString()},000`} tokens, goes to Anthropic through your own Claude Code account and counts towards its usage.
+              Its history, about {confirm && `${whole(Math.max(1, Math.round(confirm.approxTokens / 1000)))},000`} tokens, goes to Anthropic through your own Claude Code account and counts towards its usage.
               {confirm && confirm.parts > 1 && ` It is long, so Claude reads it in ${confirm.parts} parts first.`}
               {confirm && confirm.redactions > 0 ? ` ${count(confirm.redactions, 'secret')} Buildlog found ${confirm.redactions === 1 ? 'has' : 'have'} been removed.` : ' Keys and passwords Buildlog recognises are removed first.'} Claude gets no tools, so it cannot touch your files.
             </AlertDialogDescription>
