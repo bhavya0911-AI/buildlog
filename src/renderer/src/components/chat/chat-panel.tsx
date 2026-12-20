@@ -18,7 +18,8 @@ import { errorText } from '@/hooks/use-ai-job'
 import { useChat, useElsewhere } from '@/hooks/use-chat'
 import { count } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { pairTurns, type ChatAnswer, type ChatAsk, type ChatBlock, type ChatImage, type ChatMode, type ChatModel, type ChatOptions, type ChatStep, type ChatTurn } from '@shared/chat'
+import { useProvider } from '@/hooks/use-provider'
+import { AGENT_NAMES, pairTurns, type ChatAnswer, type ChatAsk, type ChatBlock, type ChatImage, type ChatMode, type ChatModel, type ChatOptions, type ChatStep, type ChatTurn } from '@shared/chat'
 import { NO_PROJECT, type ClaudeStatus, type EntryDetail, type EntrySummary, type SessionSummary } from '@shared/types'
 
 const api = window.buildlog
@@ -53,7 +54,10 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
   const [shown, setShown] = useState(PAGE)
   const [here, setHere] = useState(false)
   const [target, setTarget] = useState<string | null>(null)
-  const options = chat?.options ?? saved
+  const isClaude = session.agent === 'claude'
+  const name = AGENT_NAMES[session.agent]
+  const provider = useProvider(session.agent, session.id)
+  const options = isClaude ? chat?.options ?? saved : { ...saved, model: provider.model }
   const prompts = useMemo(() => entries.filter((e) => e.counted && e.kind === 'prompt'), [entries])
   const recent = prompts.slice(-shown)
   const details = useDetails(session.id, recent)
@@ -77,7 +81,8 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
     setTarget(entryId)
   }
   const changeOptions = (next: ChatOptions) => {
-    onOptions(next)
+    if (isClaude) onOptions(next)
+    else provider.select(next.model)
     void api.setChatOptions(session.id, next)
   }
   const send = async (text: string, images: ChatImage[]) => {
@@ -114,18 +119,20 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
           <MessageScrollerButton />
         </MessageScroller>
         <div className="scroll-area-header shrink-0"><div className="mx-auto w-full max-w-3xl px-5 pt-1 pb-4 md:px-8">
-          {!claude ? null : !ready ? (
+          {provider.error && !busy ? (
+            <Notice title={name + ' is unavailable'} text={provider.error} action={<Button variant="outline" size="sm" onClick={provider.retry}>Check again</Button>} />
+          ) : provider.loading && !busy ? <Spinner /> : isClaude && !claude ? null : isClaude && claude && !ready ? (
             <Notice title="Claude Code is not ready" text={claude.message} action={<Button variant="outline" size="sm" onClick={onCheckClaude}>Check again</Button>} />
           ) : gone ? (
-            <Notice meter={meter} title="This session cannot be continued" text="Claude Code no longer has its transcript. Start a new session instead." />
+            <Notice meter={meter} title="This session cannot be continued" text="The original transcript is unavailable. Start a new session instead." />
           ) : blocked ? (
             <Notice live meter={meter} title={elsewhere === 'busy' ? 'Another app is working in this session' : 'This session is open in another app'}
               text={elsewhere === 'busy' ? 'Wait until it is done there. You can carry on here once it finishes.' : 'If you continue here, the other app will not see the new messages until you open the session there again.'}
               action={elsewhere === 'idle' ? <Button variant="outline" size="sm" onClick={() => setHere(true)}>Continue here</Button> : undefined} />
           ) : (
-            <Composer meter={meter} options={options} models={models} onOptions={changeOptions} running={busy} waiting={last?.status === 'waiting'} draft={draft} onDraft={setDraft} onSend={(text, images) => void send(text, images)} onStop={() => void api.stopChat(session.id)}
-              placeholder={busy ? 'Claude is working. Stop it to send something else' : 'Ask for a change, or ask a question'}
-              note={<>Claude can change files in {where}. Uses your Claude plan.</>} />
+            <Composer claude={isClaude} meter={meter} options={options} models={isClaude ? models : provider.models} onOptions={changeOptions} running={busy} waiting={last?.status === 'waiting'} draft={draft} onDraft={setDraft} onSend={(text, images) => void send(text, images)} onStop={() => void api.stopChat(session.id)}
+              placeholder={busy ? name + ' is working. Stop it to send something else' : 'Ask for a change, or ask a question'}
+              note={<>{name} can change files in {where}. {isClaude && 'Uses your Claude plan.'}</>} />
           )}
         </div></div>
       </div>
@@ -156,6 +163,9 @@ function useDetails(sessionId: string, entries: EntrySummary[]): Map<string, Ent
     if (!wanted.length) return
     void Promise.all(wanted.map((e) => api.getEntry(sessionId, e.id).then((detail) => [e, detail] as const, () => [e, null] as const))).then((list) => {
       if (stopped) return
+      // Requests no longer shown take their diffs and output with them.
+      const shown = new Set(entries.map((e) => e.id))
+      for (const id of cache.current.keys()) if (!shown.has(id)) cache.current.delete(id)
       for (const [e, detail] of list) cache.current.set(e.id, { key: `${e.endTs}:${e.status}`, detail })
       setVersion((v) => v + 1)
     })
@@ -210,8 +220,8 @@ function TurnView({ turn, sessionId, live, options, onMode }: { turn: ChatTurn; 
             {groups.map((g) => (Array.isArray(g) ? <Steps key={g[0]!.id} steps={g} /> : <BlockView key={g.id} block={g} sessionId={sessionId} live={live && turn.status === 'waiting'} options={options} onMode={onMode} />))}
             {thinking && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner />{turn.blocks.length ? 'Working' : 'Thinking'}</p>}
             {turn.status === 'working' && !live && <p className="flex items-center gap-2 text-sm text-muted-foreground"><LiveDot />Claude is working on this in another app.</p>}
-            {turn.status === 'stopped' && <p className="text-sm text-muted-foreground">{live ? 'You stopped Claude here.' : 'This stopped before Claude finished.'}</p>}
-            {failed && <p className="text-sm text-tone-fix">Claude could not finish this.</p>}
+            {turn.status === 'stopped' && <p className="text-sm text-muted-foreground">{live ? 'You stopped this response.' : 'This stopped before the reply finished.'}</p>}
+            {failed && <p className="text-sm text-tone-fix">The agent could not finish this.</p>}
           </MessageContent>
         </Message>
       </MessageScrollerItem>

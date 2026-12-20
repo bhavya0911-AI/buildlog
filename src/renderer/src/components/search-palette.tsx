@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { Marked } from '@/components/marked'
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { ago, count } from '@/lib/format'
 import { FIELD_LABEL, markTerms, rankSessions, searchTerms } from '@shared/search'
@@ -10,13 +11,6 @@ interface SearchPaletteProps {
   onOpenChange: (open: boolean) => void
   /** With a search, the session opens on that request with the same words found on the page. */
   onOpen: (sessionId: string, entryId?: string, query?: string) => void
-}
-
-/** Matches arrive wrapped in control characters, so transcript text is never treated as markup. */
-export function Marked({ text }: { text: string }) {
-  return text.split(/(\u0001[^\u0002]*\u0002)/).map((part, i) =>
-    part.startsWith('\u0001') ? <mark key={i} className="rounded-[3px] bg-mark text-inherit">{part.slice(1, -1)}</mark> : <Fragment key={i}>{part}</Fragment>,
-  )
 }
 
 export function SearchPalette({ open, projects, onOpenChange, onOpen }: SearchPaletteProps) {

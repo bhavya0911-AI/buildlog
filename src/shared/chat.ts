@@ -1,9 +1,9 @@
 import type { ContextUse } from './usage'
 
 /** The coding agents Buildlog can talk to. Each session remembers which one made it. */
-export const AGENTS = ['claude'] as const
+export const AGENTS = ['claude', 'antigravity', 'chatgpt'] as const
 export type AgentId = (typeof AGENTS)[number]
-export const AGENT_NAMES: Record<AgentId, string> = { claude: 'Claude' }
+export const AGENT_NAMES: Record<AgentId, string> = { claude: 'Claude', antigravity: 'Antigravity', chatgpt: 'ChatGPT' }
 
 /** How much Claude may do without asking. */
 export const CHAT_MODES = ['ask', 'edits', 'plan', 'auto'] as const

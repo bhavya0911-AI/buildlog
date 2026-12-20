@@ -14,6 +14,8 @@ interface StripProps {
   onJump: (id: string) => void
   /** Follows a drag: the request, and how far through it. */
   onScrub: (id: string, part: number) => void
+  /** Called when rows are drawn without a scroll. */
+  follower: RefObject<(() => void) | null>
 }
 
 /** Where a request starts below the top of the timeline, under the day that stays on screen. */
@@ -22,6 +24,10 @@ const DRAG_FROM = 4
 const CARD_WIDTH = 336
 /** The card opens under the days, so they stay readable. */
 const DAYS_HEIGHT = 26
+const DAY_GAP = 10
+const WIDEST_BAR = 18
+/** Above this many bars the strip scrolls sideways, and only the bars near the view are drawn. */
+const ALL_DRAWN = 160
 
 const weight = (e: EntrySummary) => Math.log2(2 + e.additions + e.deletions + e.fileCount * 12 + e.commandCount * 3)
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n))
@@ -41,11 +47,13 @@ const MARK: Record<Mark, string> = {
 }
 
 /** A map of the session: one bar per request, as tall as the work it caused. Press or drag to go there. */
-export const SessionStrip = memo(function SessionStrip({ entries, matching, activeId, scroller, onJump, onScrub }: StripProps) {
+export const SessionStrip = memo(function SessionStrip({ entries, matching, activeId, scroller, onJump, onScrub, follower }: StripProps) {
   const stripBox = useRef<HTMLDivElement>(null)
   const track = useRef<HTMLDivElement>(null)
   const frame = useRef<HTMLDivElement>(null)
-  const layout = useRef<{ left: number; width: number }[]>([])
+  /** Width of one bar. They are all the same, so where each one is follows from it. */
+  const unit = useRef(0)
+  const [range, setRange] = useState({ from: 0, to: ALL_DRAWN })
   const press = useRef<{ x: number; index: number; moved: boolean } | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [card, setCard] = useState<{ index: number; left: number; top: number; compact: boolean } | null>(null)
@@ -72,7 +80,19 @@ export const SessionStrip = memo(function SessionStrip({ entries, matching, acti
     }
     return groups
   }, [bars])
-  const tallest = useMemo(() => Math.max(6, ...bars.map(weight)), [bars])
+  /** Which day each bar is in, and the first bar of each day. */
+  const places = useMemo(() => {
+    const day = new Int32Array(bars.length)
+    const starts: number[] = []
+    let at = 0
+    days.forEach((d, i) => {
+      starts.push(at)
+      day.fill(i, at, (at += d.entries.length))
+    })
+    return { day, starts }
+  }, [bars, days])
+  const barAt = useCallback((i: number) => ({ left: i * unit.current + places.day[i]! * DAY_GAP, width: unit.current }), [places])
+  const tallest = useMemo(() => bars.reduce((most, e) => Math.max(most, weight(e)), 6), [bars])
   const current = (activeId ? position.get(activeId) : undefined) ?? 0
   const currentDay = bars[current] ? dayKey(bars[current].ts) : null
 
@@ -80,7 +100,7 @@ export const SessionStrip = memo(function SessionStrip({ entries, matching, acti
   const follow = useCallback(() => {
     const box = scroller.current
     const el = frame.current
-    if (!box || !el || !layout.current.length) return
+    if (!box || !el || !unit.current) return
     const rows = box.querySelectorAll<HTMLElement>('[data-entry]')
     const area = box.getBoundingClientRect()
     const at = (y: number) => {
@@ -95,8 +115,8 @@ export const SessionStrip = memo(function SessionStrip({ entries, matching, acti
       const index = row && position.get(row.dataset.entry!)
       if (index === undefined) return null
       const { top, height } = row!.getBoundingClientRect()
-      const bar = layout.current[index]
-      return bar ? { index, x: bar.left + bar.width * clamp((y - top) / height, 0, 1) } : null
+      const bar = barAt(index)
+      return { index, x: bar.left + bar.width * clamp((y - top) / height, 0, 1) }
     }
     const from = at(area.top + ROW_OFFSET + 1)
     const to = at(area.bottom)
@@ -104,8 +124,16 @@ export const SessionStrip = memo(function SessionStrip({ entries, matching, acti
     if (!from || !to) return
     el.style.transform = `translateX(${from.x - 3}px)`
     el.style.width = `${Math.max(4, to.x - from.x) + 6}px`
-    track.current?.querySelectorAll<HTMLElement>('[data-bar]').forEach((bar, i) => bar.toggleAttribute('data-view', i >= from.index && i <= to.index))
-  }, [scroller, position])
+    track.current?.querySelectorAll<HTMLElement>('[data-bar]').forEach((bar) => {
+      const i = Number(bar.dataset.index)
+      bar.toggleAttribute('data-view', i >= from.index && i <= to.index)
+    })
+  }, [scroller, position, barAt])
+  useEffect(() => {
+    follower.current = follow
+    return () => { follower.current = null }
+  }, [follower, follow])
+  useEffect(follow, [follow, range])
 
   // Not a layout effect: the timeline comes after the strip, so it is not on the page yet at that point.
   useEffect(() => {
@@ -113,14 +141,31 @@ export const SessionStrip = memo(function SessionStrip({ entries, matching, acti
     const box = scroller.current
     if (!el || !box) return
     const measure = () => {
-      const { left } = el.getBoundingClientRect()
-      layout.current = [...el.querySelectorAll('[data-bar]')].map((bar) => {
-        const r = bar.getBoundingClientRect()
-        return { left: r.left - left, width: r.width }
-      })
+      unit.current = clamp((el.getBoundingClientRect().width - (days.length - 1) * DAY_GAP) / bars.length, 0, WIDEST_BAR)
+      look()
       follow()
     }
+    // In steps, so most sideways scrolling draws nothing new.
+    const look = () => {
+      const side = stripBox.current
+      if (!side || bars.length <= ALL_DRAWN || !unit.current) return
+      const near = (x: number) => {
+        let low = 0
+        let high = bars.length - 1
+        while (low < high) {
+          const mid = (low + high) >> 1
+          if (barAt(mid).left + unit.current < x) low = mid + 1
+          else high = mid
+        }
+        return low
+      }
+      const from = Math.floor(near(side.scrollLeft - 200) / 40) * 40
+      const to = Math.ceil((near(side.scrollLeft + side.clientWidth + 200) + 1) / 40) * 40
+      setRange((r) => (r.from === from && r.to === to ? r : { from, to }))
+    }
     measure()
+    const side = stripBox.current
+    side?.addEventListener('scroll', look, { passive: true })
     // Opening a request or filtering changes what fits on screen without a scroll.
     const observer = new ResizeObserver(measure)
     observer.observe(el)
@@ -129,9 +174,10 @@ export const SessionStrip = memo(function SessionStrip({ entries, matching, acti
     box.addEventListener('scroll', follow, { passive: true })
     return () => {
       observer.disconnect()
+      side?.removeEventListener('scroll', look)
       box.removeEventListener('scroll', follow)
     }
-  }, [scroller, follow, days])
+  }, [scroller, follow, days, bars, barAt])
   useEffect(() => () => clearTimeout(timer.current), [])
 
   /** The bar under the pointer, or the closest one that passes the filter. */
@@ -139,12 +185,13 @@ export const SessionStrip = memo(function SessionStrip({ entries, matching, acti
     const x = clientX - track.current!.getBoundingClientRect().left
     let index = 0
     let best = Infinity
-    layout.current.forEach((bar, i) => {
-      if (filtered && matching && !matching.has(bars[i]!.id)) return
+    bars.forEach((entry, i) => {
+      if (filtered && matching && !matching.has(entry.id)) return
+      const bar = barAt(i)
       const away = Math.max(bar.left - x, x - bar.left - bar.width, 0)
       if (away < best) [best, index] = [away, i]
     })
-    const bar = layout.current[index]!
+    const bar = barAt(index)
     return { index, part: clamp((x - bar.left) / bar.width, 0, 0.999), middle: bar.left + bar.width / 2 }
   }
   const show = (clientX: number, compact: boolean) => {
@@ -161,7 +208,7 @@ export const SessionStrip = memo(function SessionStrip({ entries, matching, acti
   }
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || press.current || !layout.current.length) return
+    if (event.button !== 0 || press.current || !unit.current) return
     event.currentTarget.setPointerCapture(event.pointerId)
     const { index } = point(event.clientX, false)
     press.current = { x: event.clientX, index, moved: false }
@@ -171,7 +218,7 @@ export const SessionStrip = memo(function SessionStrip({ entries, matching, acti
     if (!matching || matching.has(id)) onJump(id)
   }
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (!layout.current.length) return
+    if (!unit.current) return
     const pressed = press.current
     if (pressed) {
       if (!pressed.moved && Math.abs(event.clientX - pressed.x) < DRAG_FROM) return
@@ -214,7 +261,7 @@ export const SessionStrip = memo(function SessionStrip({ entries, matching, acti
     onJump(bars[next]!.id)
   }
 
-  const share = (n: number) => ({ flex: `${n} 1 0`, maxWidth: n * 18 })
+  const share = (n: number) => ({ flex: `${n} 1 0`, maxWidth: n * WIDEST_BAR })
   const shown = card && bars[card.index]
   const now = bars[current]
 
@@ -222,7 +269,7 @@ export const SessionStrip = memo(function SessionStrip({ entries, matching, acti
     <div className="relative flex flex-col">
       {/* Room around the track so the view frame overhang, drop shadow, and focus ring are not clipped by overflow-x-auto. */}
       <div ref={stripBox} className="no-scrollbar -mx-3 -my-2 overflow-x-auto py-2">
-        <div className="px-3" style={bars.length > 160 ? { minWidth: bars.length * 5 + 24 } : undefined}>
+        <div className="px-3" style={bars.length > ALL_DRAWN ? { minWidth: bars.length * 5 + 24 } : undefined}>
           <div
             ref={track}
         role="slider"
@@ -244,15 +291,21 @@ export const SessionStrip = memo(function SessionStrip({ entries, matching, acti
         className={cn('relative flex h-11.5 touch-none gap-2.5 rounded-md outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background', card?.compact && 'cursor-ew-resize')}
       >
         <div ref={frame} data-strip-frame aria-hidden hidden className="absolute top-0 left-0 h-10 rounded-md bg-foreground/7 inset-ring inset-ring-foreground/20" />
-        {days.map((day) => (
-          <div key={day.key} className="flex min-w-0" style={share(day.entries.length)}>
-            {day.entries.map((entry) => {
+        {days.map((day, d) => {
+          const start = places.starts[d]!
+          const size = day.entries.length
+          const from = bars.length > ALL_DRAWN ? clamp(range.from - start, 0, size) : 0
+          const to = bars.length > ALL_DRAWN ? clamp(range.to - start, from, size) : size
+          return (
+          <div key={day.key} className="flex min-w-0" style={share(size)}>
+            {from > 0 && <div style={{ flex: `${from} 1 0` }} />}
+            {day.entries.slice(from, to).map((entry, i) => {
               const { bar, text } = LABEL_META[entry.label]
               const working = entry.status === 'working'
               const mark = markOf(entry)
               const out = matching !== null && !matching.has(entry.id)
               return (
-                <div key={entry.id} data-bar={entry.id} className="group/bar relative flex min-w-0 flex-1 flex-col items-center">
+                <div key={entry.id} data-bar={entry.id} data-index={start + from + i} className="group/bar relative flex min-w-0 flex-1 flex-col items-center">
                   <span className="flex h-10 w-full flex-col items-center justify-end py-1">
                     <span
                       className={cn(
@@ -267,8 +320,10 @@ export const SessionStrip = memo(function SessionStrip({ entries, matching, acti
                 </div>
               )
             })}
+            {to < size && <div style={{ flex: `${size - to} 1 0` }} />}
           </div>
-        ))}
+          )
+        })}
       </div>
 
           <div className="mt-1 flex h-4.5 gap-2.5 text-xs">

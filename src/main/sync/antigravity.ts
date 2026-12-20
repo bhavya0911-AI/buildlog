@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -8,6 +8,7 @@ import { NO_TOKENS, addTokens, type TokenUse } from '@shared/usage'
 import { classifyCommand, describeResult, hasLastingEffect, isRoutine, isTemporaryPath } from '../transcript/commands'
 import { fromNewFile, fromReplacement, type PatchInfo } from '../transcript/patch'
 import { emptyState, type RawEntry, type SessionMeta } from '../transcript/parser'
+import { readLines } from '../transcript/reader'
 import type { Root } from './discover'
 
 /**
@@ -161,7 +162,7 @@ function describe(name: string, args: Json): { kind: ActivityKind; title: string
 }
 
 /** One Antigravity conversation, as Buildlog requests. */
-export function parseConversation(id: string, text: string): ParsedConversation {
+export function parseConversation(id: string, text: string | Iterable<string>): ParsedConversation {
   const meta: SessionMeta = { ...emptyState().meta }
   const entries: RawEntry[] = []
   let entry: RawEntry | null = null
@@ -181,7 +182,7 @@ export function parseConversation(id: string, text: string): ParsedConversation 
     return made
   }
 
-  for (const line of text.split('\n')) {
+  for (const line of typeof text === 'string' ? text.split('\n') : text) {
     if (!line.trim()) continue
     let record: Json
     try {
@@ -269,5 +270,5 @@ export function parseConversation(id: string, text: string): ParsedConversation 
 }
 
 export function readConversation(file: Conversation): ParsedConversation {
-  return parseConversation(file.id, readFileSync(file.path, 'utf8'))
+  return parseConversation(file.id, readLines(file.path))
 }

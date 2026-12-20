@@ -1,17 +1,18 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { BookOpenTextIcon, CalendarIcon, LayersIcon, MessageSquareIcon, SquarePenIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SessionHeadings, SessionRow } from '@/components/home'
 import { ProjectTimeline } from '@/components/project/project-timeline'
-import { WhatsNewPanel } from '@/components/project/whats-new-panel'
-import { PlanPanel } from '@/components/project/plan-panel'
-import { StoryPanel } from '@/components/project/story-panel'
 import { Fact, Facts, TitleBar, TitleBarRow } from '@/components/title-bar'
 import { useAiJob } from '@/hooks/use-ai-job'
 import { count, range } from '@/lib/format'
 import type { ClaudeStatus, ProjectSummary } from '@shared/types'
+
+const WhatsNewPanel = lazy(() => import('@/components/project/whats-new-panel').then((m) => ({ default: m.WhatsNewPanel })))
+const PlanPanel = lazy(() => import('@/components/project/plan-panel').then((m) => ({ default: m.PlanPanel })))
+const StoryPanel = lazy(() => import('@/components/project/story-panel').then((m) => ({ default: m.StoryPanel })))
 
 export type ProjectTab = 'sessions' | 'timeline' | 'story' | 'plan' | 'news'
 
@@ -59,7 +60,7 @@ export function ProjectView({ project, tab, onTab, claude, onCheckClaude, onNew,
           </Facts>
         </div>
       </TitleBarRow>
-      {tab === 'sessions' ? (
+      <Suspense>{tab === 'sessions' ? (
         <div className="scroll-area min-h-0 flex-1 border-t">
           <div className="w-full max-w-[110rem] px-5 pb-16 md:px-8">
             <SessionHeadings><span className="truncate" title={project.path}>{project.path}</span></SessionHeadings>
@@ -76,7 +77,7 @@ export function ProjectView({ project, tab, onTab, claude, onCheckClaude, onNew,
         <WhatsNewPanel project={project} onOpen={onOpen} />
       ) : (
         <StoryPanel project={project} job={job} choosing={choosing} onChoosing={setChoosing} claude={claude} onCheckClaude={onCheckClaude} onOpen={onOpen} />
-      )}
+      )}</Suspense>
     </Tabs>
   )
 }

@@ -1,10 +1,21 @@
 # Buildlog developer guide
 
-Buildlog is an Electron desktop journal. It reads local Claude Code and Antigravity history, groups sessions by working folder, and presents each request alongside evidence of what happened. You can browse, search, export and review usage without running an AI job. Claude Code also powers optional writing features and interactive chat.
+Buildlog is a desktop journal for the Mac. It reads local Claude Code and Antigravity history, groups sessions by working folder, and presents each request alongside evidence of what happened. You can browse, search, export and review usage without running an AI job. Claude Code also powers optional writing features and interactive chat.
+
+## The parts
+
+Buildlog ships no browser and no Node. `native/` is a small Swift app that uses what macOS has: WKWebView draws the page, JavaScriptCore runs the TypeScript in `src/main`, and the system SQLite holds the database.
+
+- `native/App.swift` owns the window, menus, dialogs, the page and its messages. `native/Engine.swift` is one JavaScriptCore engine with a thread and an event loop. There are two: one behind the window and one for sync. `Database.swift`, `Child.swift` and `Watcher.swift` do SQLite, child processes and FSEvents.
+- `src/runtime/` implements the parts of `node:fs`, `node:sqlite`, `node:child_process` and so on that Buildlog uses, on top of the `__host` functions in `Engine.swift`. Using something new from Node means adding it there first. `npm run test:native` runs the tests against these, and `npm test` runs them in Node.
+- `src/main/shell.ts` is what the rest of `src/main` uses to reach the app. `src/preload/bridge.ts` puts `window.buildlog` on the page.
+- `scripts/build.mjs` builds all of it. `native/Buildlog.entitlements` lets JavaScriptCore compile what it runs. Without it everything still works, but many times slower.
+
+Closing the window frees the page. Keep long lists on `hooks/use-rows.ts`, which draws only the rows near the view, and large views behind `lazy()`, so memory does not grow with the history. The timeline keeps where you were in a `Place` (`hooks/use-place.ts`) while another tab is showing.
 
 ## Follow one request from disk to screen
 
-1. **Startup.** `src/main/index.ts` opens the SQLite store, initializes AI jobs, stories and chat, registers IPC handlers, starts the sync worker and creates the window. `electron.vite.config.ts` builds the worker as a separate entry point.
+1. **Startup.** `src/main/index.ts` opens the SQLite store, initializes AI jobs, stories and chat, registers the page's handlers, starts the sync engine and opens the window. `scripts/build.mjs` builds the sync engine's script as a separate entry point.
 2. **Discovery.** `src/main/sync/worker.ts` opens its own connection to the same database. `engine.ts` coordinates scans, file watchers and periodic polling. `discover.ts` finds Claude roots and session files. `antigravity.ts` reads the desktop and CLI histories separately.
 3. **Interpretation.** For Claude, `src/main/transcript/reader.ts` reads records and `parser.ts` groups them into requests. `finalize.ts` produces the summary, change labels, file evidence, activities and token counts. The engine associates helper work with its parent request. Antigravity has its own reader and feeds the common storage model. The T3 adapter in `src/main/sync/t3.ts` joins thread, run and message projections by provider, uses native Antigravity logs where available and maps Codex runs to ChatGPT. T3 is polled during sync. The database schema is internal to T3, so check `tests/t3.test.ts` when it changes.
 4. **Storage.** `src/main/db.ts` owns SQL, transactions, schema upgrades and the FTS5 search index. One session has ordered entries with related files, activities and token records. `Store.projects()` groups sessions by folder, skips empty sessions unless sync failed, and applies custom names and ordering.
@@ -30,7 +41,7 @@ Paths in the UI column are relative to `src/renderer/src/`. Backend paths are re
 
 ### Adding a field or action
 
-For a field already returned by the API, start in the component. For new data, trace the existing `listEntries` call as a model. The renderer calls `window.buildlog.listEntries`, typed by `BuildlogApi` in `src/shared/types.ts`. The preload bridge in `src/preload/index.ts` maps that method to the `entries` channel. The handler in `src/main/index.ts` checks the request and calls `Store.entries()`. Keep filesystem and database access in main or the worker. For writes, check how other open views learn about the change.
+For a field already returned by the API, start in the component. For new data, trace the existing `listEntries` call as a model. The renderer calls `window.buildlog.listEntries`, typed by `BuildlogApi` in `src/shared/types.ts`. The bridge in `src/preload/bridge.ts` maps that method to the `entries` channel. The handler in `src/main/index.ts` checks the request and calls `Store.entries()`. Keep filesystem and database access in main or the worker. For writes, check how other open views learn about the change.
 
 ### Adding another session source
 
@@ -49,8 +60,10 @@ Use `npm ci` for a fresh checkout with the lockfile. Node 24.11.1 worked for the
 
 ```sh
 npm test
+npm run test:native
 npm run typecheck
 npm run build
+npm run check
 ```
 
 For a development window with a disposable Buildlog database on macOS, run the following in the repository root.
@@ -59,6 +72,6 @@ For a development window with a disposable Buildlog database on macOS, run the f
 BUILDLOG_DATA_DIR="$(mktemp -d)" npm run dev
 ```
 
-This changes Electron's user data directory. It still discovers real agent histories and can run Claude in real projects. Use synthetic fixtures in `tests/` for isolated import experiments. The normal macOS database is at `~/Library/Application Support/Buildlog/buildlog.db`.
+This changes where Buildlog keeps its own data. It still discovers real agent histories and can run Claude in real projects. Use synthetic fixtures in `tests/` for isolated import experiments. The normal macOS database is at `~/Library/Application Support/Buildlog/buildlog.db`.
 
-For a focused check, run `npm test -- tests/sync.test.ts tests/rewind.test.ts` or substitute the relevant test files. Verify visual changes in Electron as well. Build output goes to `out/`. The macOS packaging scripts `npm run dist` and `npm run release` write to `dist/`.
+For a focused check, run `npm test -- tests/sync.test.ts tests/rewind.test.ts` or substitute the relevant test files. Verify visual changes in the app as well, because its WebKit can differ from your browser. Build output goes to `out/`. `npm run dist` writes `dist/native/Buildlog.app`, and `npm run release` writes the downloads to `dist/`.

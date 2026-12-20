@@ -12,7 +12,7 @@ Everything stays on your computer. Buildlog uploads nothing and needs no account
 
 ## Install on a Mac
 
-Buildlog runs on macOS 12 or newer.
+Buildlog runs on macOS 14 or newer. It uses the web view that comes with macOS, so the app itself is only about 3 MB.
 
 1. Open the [Releases page](https://github.com/shivendragt-design/buildlog/releases/latest).
 2. Download the file for your Mac:
@@ -44,7 +44,7 @@ Buildlog finds your agents on its own. There is nothing to set up and no plugin 
 
 If you keep Claude Code's data somewhere else (for example with `CLAUDE_CONFIG_DIR`), open **Settings** (⌘,), go to **Data folders** and press **Add folder**. Choose the folder that contains `projects`.
 
-**Optional AI features.** Chat, documentation, Ask and project stories use the Claude Code installed on your computer and your own Claude plan. Buildlog checks for it in **Settings > Claude Code**. Timelines, search, usage and What's new work without it and use no tokens.
+**Optional AI features.** Claude chat, documentation, Ask and project stories use the Claude Code installed on your computer and your own Claude plan. Buildlog checks for it in **Settings > Claude Code**. Timelines, search, usage and What's new work without it and use no tokens.
 
 ### Antigravity
 
@@ -84,7 +84,7 @@ Buildlog never edits or deletes the agents' own files. **Settings** shows the da
 
 ## Build it yourself
 
-You need [Node.js](https://nodejs.org) 22 or newer and Git.
+You need a Mac with macOS 14 or newer, Apple's command line tools (`xcode-select --install`), [Node.js](https://nodejs.org) 24 or newer and Git.
 
 ```bash
 git clone https://github.com/shivendragt-design/buildlog.git
@@ -92,11 +92,13 @@ cd buildlog
 npm install
 npm run dev       # opens Buildlog with live reload
 npm test          # runs the tests
-npm run dist      # builds Buildlog.app in the dist folder
+npm run test:native  # runs the same tests in the engine the app uses
+npm run dist      # builds dist/native/Buildlog.app
+npm run check     # opens that app on an empty database and closes it again
 npm run release   # builds the .dmg and .zip downloads for Apple Silicon and Intel
 ```
 
-Copy `Buildlog.app` from `dist` into Applications to use your own build. Windows and Linux builds are set up but have not been tested.
+Copy `Buildlog.app` from `dist/native` into Applications to use your own build. Buildlog is a Mac app. There are no Windows or Linux builds.
 
 ## How it works
 
@@ -108,8 +110,8 @@ Copy `Buildlog.app` from `dist` into Applications to use your own build. Windows
 
 Prompt and build from inside Buildlog, with the timeline next to the chat.
 
-- **New session.** Press **New session** (⌘N), pick a project or any folder, and say what to build or fix. Plan items that are still open are offered as starting points.
-- **Continue any session.** Every session has a **Chat** tab, including sessions started in Claude Code's own apps. Its earlier requests are shown as a chat, and your next message continues it.
+- **New session.** Press **New session** (⌘N), pick a folder, then choose Claude, Antigravity or ChatGPT and a model. Antigravity uses the local `agy` CLI (`agy login`). ChatGPT uses Codex CLI (`codex login` with ChatGPT). Both accept text prompts. Codex shows its default until its local model list is available. Plan items that are still open are offered as starting points.
+- **Continue a session.** The **Chat** tab is available for Claude Code, Antigravity CLI and Codex sessions started in Buildlog. Imported T3 and Antigravity desktop conversations remain read-only. Its earlier requests are shown as a chat, and your next message continues it.
 - **While Claude works.** Replies, the files it changed (with their diffs) and the commands it ran appear as they happen. **Stop** ends the request. When Claude asks before a step, a question or a plan, the answer is given in the chat, and the session shows **Needs you** in the sidebar.
 - **Mode and model.** Ask first, Accept edits, Plan or Auto, and any model Claude Code offers. The last choice is kept for next time. "Allow for this session" lasts only for that session and is never written to your settings.
 - **Open in another app.** If another app is working in a session, Buildlog asks you to wait until it is done there. If the other app is only open, you can choose to continue here.
@@ -121,7 +123,7 @@ Prompt and build from inside Buildlog, with the timeline next to the chat.
 - **Context window.** The ring beside the message box shows how full Claude's context window is. Click it for what fills it and your plan limits. It turns orange when it is almost full. What fills it is only known once Claude has replied in a Buildlog chat. For other sessions the total comes from the transcript, so it is a close estimate.
 - **Each request.** The timeline shows the tokens every request used, subagents included.
 - **Usage → T3 Code.** When a compatible local daily summary is available, Buildlog shows its reporting period, snapshot time, daily totals, model breakdown, estimated costs and cache savings. Open Usage in T3 Code to refresh its saved data. Buildlog checks for updates every 15 seconds while Usage is open. Estimates can differ from your bill.
-- **Usage → Sessions.** Filter imported requests by project, provider or date. These totals can differ from T3’s overview because that includes usage outside the imported threads. Codex samples are matched by native thread ID and attributed to the preceding request by timestamp. Native helpers without their own imported thread count toward the parent. The chart groups requests by the day they started.
+- **Usage → Sessions.** Filter imported requests by project, provider or date. These totals can differ from T3’s overview because that includes usage outside the imported threads. Codex samples are matched by native thread ID and attributed to the preceding request by timestamp. Native helpers without their own imported thread count toward the parent. Each day has separate bars for Claude, Antigravity and ChatGPT. Sessions appear in order of last activity. Choose **Highest cost** to sort by estimated price.
 - **Session costs.** The **Est. cost** column and filtered total use standard USD rates per model from a bundled December 2026 snapshot of T3’s LiteLLM rate data. Each response is priced separately, including cache reads and writes. Claude writes default to the five-minute rate when the duration is missing. An asterisk marks a subtotal for known rates, and a dash means no price is available. These estimates exclude subscription fees, provider discounts and custom pricing. They work offline without T3.
 - **Token calculation.** Total tokens include uncached input, cache reads, cache writes and output. Thinking is part of output. Cache hit rate is the share of input tokens served from cache. The two views are independent and never added together.
 - **Where the numbers come from.** The transcripts on your computer, and what Claude Code says while it replies in a Buildlog chat. Buildlog never contacts Claude to look up a limit, so each shows when it was last updated.
@@ -133,7 +135,7 @@ Buildlog also shows conversations from Antigravity, Google's coding agent, next 
 - Each message you sent becomes a request, with the files Antigravity wrote, the commands it ran and the tokens it used.
 - Work done by helpers Antigravity started counts toward the request that started them.
 - Titles and project folders come from Antigravity's own list when it has them. Conversations without a folder are under "No project folder".
-- Antigravity sessions are marked with its logo. They have no Chat tab: Buildlog only reads them.
+- Antigravity sessions are marked with its logo. The Chat tab can continue Antigravity CLI sessions in their project folder.
 - Tabs at the top of the sidebar show all sessions, only Claude Code ones or only Antigravity ones. The choice is remembered. Moving sessions while one app is shown leaves the hidden ones where they were.
 - On the Usage page, "All apps", "Claude Code" and "Antigravity" split the totals. Antigravity's plan limits are not shown, because it does not save them.
 
@@ -223,7 +225,7 @@ It is written on this computer, without AI, so it uses no tokens and sends nothi
 - Nothing is uploaded. The window's security policy blocks all network access.
 - Plans stay in that file too. They are never sent to Claude, only copied when you choose to.
 - Session history goes to Claude only when you generate documentation or a story, rewrite a section, or ask a question. Buildlog says what is sent before it starts. It runs `claude -p` through your own account with every tool turned off, outside your project, without saving or resuming a session.
-- The chat is the one place where Claude works on your project. It starts only when you send a message, only in the folder you picked or the session's own folder, and only that session's history is used. Claude can change files there, as in Claude Code itself. Keys Buildlog recognises are hidden in what the chat shows, but Claude itself still sees your files.
+- The provider you select in chat can read and change files in your project. It starts only when you send a message, only in the folder you picked or the session's own folder, and only that session's history is used. Claude can change files there, as in Claude Code itself. Keys Buildlog recognises are hidden in what the chat shows, but Claude itself still sees your files.
 - Recognisable keys, tokens and passwords are removed on import, so they do not reach the database, exports or Claude. Detection works on known patterns and cannot catch everything, so check an export before sharing it.
 
 ## Keyboard
@@ -250,12 +252,15 @@ See the [developer guide](docs/architecture.md) for the data flow, feature map a
 
 ```
 src/main/transcript   transcript records -> requests, files, commands
-src/main/sync         finding transcripts, watching, incremental import (worker thread)
+src/main/sync         finding transcripts, watching, incremental import (engine of its own)
 src/main/ai           claude -p, prompts, session digests
 src/main/story        project stories: collecting, reading, writing, checking, export
 src/main/db.ts        SQLite storage and full-text search
 src/shared            types, plans, removing keys and passwords
 src/renderer          React, Tailwind and shadcn/ui interface
+src/runtime           the parts of Node the code above uses, for JavaScriptCore
+native                the Mac app around it: window, menus, SQLite, processes, file watching
+scripts               building, checking and releasing
 tests                 npm test
 ```
 

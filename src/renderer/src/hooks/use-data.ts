@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { baseTheme, type ClaudeStatus, type EntryDetail, type EntrySummary, type ProjectSummary, type Settings, type SyncStatus } from '@shared/types'
 
+import { whileVisible } from '@/lib/visible'
+
 const api = window.buildlog
 
 /** Re-renders on an interval so "5 min ago" and the live marker stay true. */
 export function useTick(ms: number): void {
   const [, tick] = useState(0)
   useEffect(() => {
-    const id = setInterval(() => tick((n) => n + 1), ms)
-    return () => clearInterval(id)
+    return whileVisible(() => tick((n) => n + 1), ms)
   }, [ms])
 }
 
@@ -41,11 +42,11 @@ export function useProjects() {
         void load()
       }, 200)
     })
-    const slow = setInterval(load, 20_000)
+    const slow = whileVisible(() => void load(), 20_000)
     return () => {
       stopped = true
       off()
-      clearInterval(slow)
+      slow()
       if (timer) clearTimeout(timer)
     }
   }, [])
@@ -90,11 +91,11 @@ export function useEntries(sessionId: string) {
     const off = api.onChanged((ids) => {
       if (ids.includes(sessionId)) void load()
     })
-    const slow = setInterval(load, 20_000)
+    const slow = whileVisible(() => void load(), 20_000)
     return () => {
       stopped = true
       off()
-      clearInterval(slow)
+      slow()
     }
   }, [sessionId])
   return state.id === sessionId ? state : { id: sessionId, entries: null, error: null }
@@ -124,11 +125,11 @@ export function useProjectData<T>(projectId: string, fetchData: (id: string) => 
         void load()
       }, 1_000)
     })
-    const slow = setInterval(load, 20_000)
+    const slow = whileVisible(() => void load(), 20_000)
     return () => {
       stopped = true
       off()
-      clearInterval(slow)
+      slow()
       if (timer) clearTimeout(timer)
     }
   }, [projectId, fetchData])

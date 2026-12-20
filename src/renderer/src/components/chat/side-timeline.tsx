@@ -1,8 +1,9 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { ResizeHandle, usePanelWidth } from '@/components/resize-handle'
 import { Spinner } from '@/components/ui/spinner'
 import { Counts } from '@/components/session/entry-details'
+import { rowMemory, useRows } from '@/hooks/use-rows'
 import { LABEL_META } from '@/lib/change-types'
 import { count, dayKey, dayLabel, time, tokenCount } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -22,7 +23,11 @@ interface Row {
 /** The session's timeline in short. A row takes the chat to that request. */
 export function SideTimeline({ entries, live, onPick, onTimeline }: { entries: EntrySummary[]; live: ChatTurn[]; onPick: (id: string) => void; onTimeline: () => void }) {
   const box = useRef<HTMLDivElement>(null)
-  const rows = toRows(entries, live)
+  const list = useRef<HTMLOListElement>(null)
+  const rows = useMemo(() => toRows(entries, live), [entries, live])
+  const groups = useMemo(() => [{ key: 'all', ids: rows.map((r) => r.id) }], [rows])
+  const [memory] = useState(() => ({ ...rowMemory(), heading: 0 }))
+  const { pieces } = useRows({ scroller: box, list, groups, guess: 96, memory })
   const panel = usePanelWidth('chat-timeline', 320, 240, 560)
   // The newest request is at the top, and it is the one you are working on.
   useEffect(() => {
@@ -37,12 +42,15 @@ export function SideTimeline({ entries, live, onPick, onTimeline }: { entries: E
       </div>
       <div ref={box} className="scroll-area min-h-0 flex-1 px-3 pb-6">
         {rows.length === 0 && <p className="px-2 text-sm text-muted-foreground">Each request you send is added here, with what changed.</p>}
-        <ol>
-          {rows.map((row, i) => {
+        <ol ref={list}>
+          {pieces.flatMap((piece) => ('parts' in piece ? piece.parts : [])).map((part, at) => {
+            if ('gap' in part) return <li key={`gap:${at}`} aria-hidden style={{ height: part.gap }} />
+            const i = part.row
+            const row = rows[i]!
             const meta = row.entry ? LABEL_META[row.entry.label] : null
             const Icon = meta?.icon
             return (
-              <li key={row.id}>
+              <li key={row.id} data-placed={row.id}>
                 {(i === 0 || dayKey(rows[i - 1]!.ts) !== dayKey(row.ts)) && <h3 className="px-2 pt-3 pb-1 text-xs text-subtle">{dayLabel(row.ts)}</h3>}
                 <button type="button" onClick={() => onPick(row.id)} className="grid w-full grid-cols-[1rem_minmax(0,1fr)] gap-x-2.5 rounded-lg px-2 py-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
                   <span className={cn('pt-0.75 [&_svg]:size-3.5', row.state ? 'text-tone-ship' : meta?.text)}>{row.state === 'waiting' ? <span className="mx-1 mt-1 block size-1.5 rounded-full bg-tone-fix" /> : row.state === 'working' ? <Spinner /> : Icon && <Icon aria-hidden />}</span>

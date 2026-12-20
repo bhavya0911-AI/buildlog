@@ -2,8 +2,9 @@ import { memo } from 'react'
 import { AppLogo } from '@/components/app-logo'
 import { ArrowUpRightIcon, ChevronRightIcon, ImageIcon, SquareTerminalIcon, TriangleAlertIcon } from 'lucide-react'
 import { Spinner } from '@/components/ui/spinner'
-import { Marked } from '@/components/search-palette'
+import { Marked } from '@/components/marked'
 import { Counts, EntryDetails, KindMark } from '@/components/session/entry-details'
+import { KeptIn } from '@/hooks/use-kept'
 import { LABEL_META } from '@/lib/change-types'
 import { count, duration, fullDate, middleTruncate, requestTitle, splitPath, time, tokenCount } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -64,7 +65,7 @@ export const Entry = memo(function Entry({ entry, source, open, focused, arrived
   const elsewhere = find && !(markedTitle && isMarked(markedTitle)) && !(markedReply && isMarked(markedReply)) ? find : null
 
   return (
-    <article data-entry={entry.id} aria-label={`Request ${entry.seq}`} className="defer-paint grid grid-cols-[var(--time-column)_1.5rem_minmax(0,1fr)]">
+    <article data-entry={entry.id} aria-label={`Request ${entry.seq}`} className="grid grid-cols-[var(--time-column)_1.5rem_minmax(0,1fr)]">
       <div className="flex flex-col items-end pt-2.5 pr-3">
         <time dateTime={new Date(entry.ts).toISOString()} title={fullDate(entry.ts)} className="text-sm leading-5 text-muted-foreground tabular-nums">{time(entry.ts)}</time>
         <span className="text-xs text-subtle tabular-nums">#{entry.seq}</span>
@@ -125,7 +126,7 @@ export const Entry = memo(function Entry({ entry, source, open, focused, arrived
               {entry.tokens && <span>{tokenCount(usedTokens(entry.tokens))} tokens{open && `: ${tokenCount(entry.tokens.read)} input, ${tokenCount(entry.tokens.reused)} cached, ${tokenCount(entry.tokens.written)} output`}</span>}
             </span>
           </button>
-          {open && <div className="px-2"><EntryDetails entry={original} onRequest={follow} /></div>}
+          {open && <div className="px-2"><KeptIn value={entry.id}><EntryDetails entry={original} onRequest={follow} /></KeptIn></div>}
         </div>
       </div>
     </article>

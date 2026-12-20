@@ -12,16 +12,17 @@
   },
   "private": true,
   "type": "module",
-  "main": "./out/main/index.js",
   "scripts": {
-    "dev": "electron-vite dev",
-    "dev:dial": "BUILDLOG_DIALS=1 electron-vite dev",
-    "build": "npm run typecheck && electron-vite build",
-    "start": "electron-vite preview",
+    "dev": "node scripts/dev.mjs",
+    "dev:dial": "BUILDLOG_DIALS=1 node scripts/dev.mjs",
+    "build": "npm run typecheck && node scripts/build.mjs dist/native",
+    "start": "open -n dist/native/Buildlog.app",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "dist": "npm run build && electron-builder --mac --dir",
-    "release": "npm run build && electron-builder --mac dmg zip --arm64 --x64"
+    "test:native": "node scripts/test-native.mjs",
+    "check": "node scripts/check-app.mjs",
+    "dist": "npm run build",
+    "release": "npm run typecheck && node scripts/release.mjs"
   },
   "devDependencies": {
     "@base-ui/react": "^1.9.0",
@@ -46,9 +47,6 @@
     "date-fns": "^4.4.0",
     "dialkit": "^2.3.0",
     "diff": "^9.0.0",
-    "electron": "^45.7.0",
-    "electron-builder": "^26.18.0",
-    "electron-vite": "^6.0.0",
     "lucide-react": "^1.90.0",
     "motion": "^15.0.2",
     "react": "^19.3.1",
@@ -62,40 +60,5 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
-  },
-  "build": {
-    "appId": "local.buildlog.app",
-    "productName": "Buildlog",
-    "directories": {
-      "output": "dist",
-      "buildResources": "build"
-    },
-    "files": [
-      "out/**/*",
-      "src/renderer/src/assets/allo/OFL.txt",
-      "package.json"
-    ],
-    "mac": {
-      "category": "public.app-category.developer-tools",
-      "target": [
-        "dir"
-      ],
-      "identity": "-",
-      "hardenedRuntime": false,
-      "artifactName": "${productName}-${version}-${arch}.${ext}",
-      "minimumSystemVersion": "12.0"
-    },
-    "win": {
-      "target": [
-        "nsis"
-      ]
-    },
-    "linux": {
-      "target": [
-        "AppImage"
-      ],
-      "category": "Development"
-    },
-    "publish": null
   }
 }

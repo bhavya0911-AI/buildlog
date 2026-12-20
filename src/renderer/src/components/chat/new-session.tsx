@@ -7,6 +7,10 @@ import { TitleBar } from '@/components/title-bar'
 import { Composer } from '@/components/chat/composer'
 import { errorText } from '@/hooks/use-ai-job'
 import { planPicks } from '@shared/plan'
+import { AppLogo } from '@/components/app-logo'
+import { useProvider } from '@/hooks/use-provider'
+import { setPref } from '@/lib/prefs'
+import { AGENTS, AGENT_NAMES, type AgentId } from '@shared/chat'
 import type { ChatImage, ChatModel, ChatOptions } from '@shared/chat'
 import { NO_PROJECT, type ClaudeStatus, type ProjectSummary } from '@shared/types'
 
@@ -26,6 +30,12 @@ interface NewSessionProps {
 
 export function NewSession({ projects, projectId, claude, options, models, onOptions, onCheckClaude, onStarted }: NewSessionProps) {
   const real = projects.filter((p) => p.id !== NO_PROJECT)
+  const [agent, setAgent] = useState<AgentId>('claude')
+  const [starting, setStarting] = useState(false)
+  const provider = useProvider(agent)
+  const isClaude = agent === 'claude'
+  const name = AGENT_NAMES[agent]
+  const selected = isClaude ? options : { ...options, model: provider.model }
   const [draft, setDraft] = useState('')
   const [folder, setFolder] = useState(() => real.find((p) => p.id === projectId)?.path ?? real[0]?.path ?? null)
   const [plan, setPlan] = useState<string[]>([])
@@ -47,12 +57,15 @@ export function NewSession({ projects, projectId, claude, options, models, onOpt
   }
   const start = async (text: string, images: ChatImage[]) => {
     if (!folder) return void choose()
-    setDraft('')
+    if (starting) return
+    setStarting(true)
     try {
-      onStarted(await api.startChat(folder, text, images, options))
+      const id = await api.startChat(folder, text, images, selected, agent)
+      if (!isClaude) setPref('model-' + id, selected.model)
+      onStarted(id)
     } catch (e) {
-      setDraft(text)
-      toast.add({ title: 'Claude did not start', description: errorText(e), type: 'error' })
+      setStarting(false)
+      toast.add({ title: name + ' did not start', description: errorText(e), type: 'error' })
     }
   }
 
@@ -77,14 +90,21 @@ export function NewSession({ projects, projectId, claude, options, models, onOpt
               </DropdownMenuContent>
             </DropdownMenu>
           </h2>
-          {claude && claude.state !== 'ready' ? (
+          <div role="group" aria-label="Provider" className="mb-3 flex flex-wrap gap-1">
+            {AGENTS.map((id) => <Button key={id} disabled={starting} size="sm" variant={agent === id ? 'secondary' : 'ghost'} aria-pressed={agent === id} onClick={() => setAgent(id)}><AppLogo app={id} />{AGENT_NAMES[id]}</Button>)}
+          </div>
+          {starting || provider.loading ? (
+            <p role="status" className="text-sm text-muted-foreground">{starting ? 'Starting ' + name + '…' : 'Connecting to ' + name + '…'}</p>
+          ) : provider.error ? (
+            <div className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm"><span>{provider.error}</span><Button variant="outline" size="sm" onClick={provider.retry}>Check again</Button></div>
+          ) : isClaude && claude && claude.state !== 'ready' ? (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-3 py-2.5">
               <div className="min-w-56 flex-1"><p className="text-sm font-medium">Claude Code is not ready</p><p className="text-sm text-muted-foreground">{claude.message}</p></div>
               <Button variant="outline" size="sm" onClick={onCheckClaude}>Check again</Button>
             </div>
           ) : (
-            <Composer rows={3} options={options} models={models} onOptions={(next) => { onOptions(next); void api.setChatOptions(null, next) }} running={false} draft={draft} onDraft={setDraft} onStop={() => {}} onSend={(text, images) => void start(text, images)}
-              placeholder="Describe what you want to build or fix" note={folder ? <>Claude can change files in {folder}. Uses your Claude plan.</> : 'Choose the folder Claude should work in.'} />
+            <Composer key={agent} claude={isClaude} rows={3} options={selected} models={isClaude ? models : provider.models} onOptions={(next) => { if (!isClaude) return provider.select(next.model); onOptions(next); void api.setChatOptions(null, next) }} running={false} draft={draft} onDraft={setDraft} onStop={() => {}} onSend={(text, images) => void start(text, images)}
+              placeholder="Describe what you want to build or fix" note={folder ? <>{name} can change files in {folder}. {agent === 'chatgpt' ? 'Uses your Codex login.' : 'Uses your ' + name + ' account.'}</> : 'Choose a project folder.'} />
           )}
           {plan.length > 0 && (
             <section className="mt-8">

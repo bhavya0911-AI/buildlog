@@ -183,7 +183,7 @@ export const NO_PROJECT = 'No project folder'
 
 export type SyncState = 'live' | 'synced' | 'syncing' | 'archived' | 'error'
 
-/** Coding agents whose sessions Buildlog shows. Only Claude can be chatted with. */
+/** Coding agents whose sessions Buildlog shows. */
 export type SessionApp = 'claude' | 'antigravity' | 'chatgpt'
 export const APP_NAMES: Record<SessionApp, string> = { claude: 'Claude Code', antigravity: 'Antigravity', chatgpt: 'ChatGPT' }
 
@@ -521,6 +521,9 @@ export type StoryExport = { doc: StoryDocKind | 'all'; format: 'markdown' | 'jso
 /** The whole surface the UI can reach. Nothing else crosses the bridge. */
 export interface BuildlogApi {
   platform: string
+  /** How this window was set up last time, such as panel widths. */
+  prefs: Record<string, string>
+  savePrefs(prefs: Record<string, string>): Promise<void>
   listProjects(): Promise<ProjectSummary[]>
   /** Keeps projects, or the sessions of one project, in this order. No ids means latest first again. */
   arrange(projectId: string | null, ids: string[]): Promise<void>
@@ -580,7 +583,8 @@ export interface BuildlogApi {
   /** Every chat this app run has had, with what Claude has said so far. */
   listChats(): Promise<ChatSnapshot[]>
   /** Starts Claude in a project folder. Returns the new session's id. */
-  startChat(projectPath: string, prompt: string, images: ChatImage[], options: ChatOptions): Promise<string>
+  providerModels(agent: SessionApp): Promise<ChatModel[]>
+  startChat(projectPath: string, prompt: string, images: ChatImage[], options: ChatOptions, agent?: SessionApp): Promise<string>
   sendChat(sessionId: string, prompt: string, images: ChatImage[], options: ChatOptions): Promise<void>
   answerChat(sessionId: string, blockId: string, answer: ChatAnswer): Promise<void>
   stopChat(sessionId: string): Promise<void>

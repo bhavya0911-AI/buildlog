@@ -11,6 +11,7 @@ import { PlanLimitsSection } from '@/components/usage/meter'
 import { useUsage } from '@/hooks/use-usage'
 import { count, tokenCount } from '@/lib/format'
 import { estimatedCost, lastDays, perSession } from '@/lib/usage'
+import { whileVisible } from '@/lib/visible'
 import { cn } from '@/lib/utils'
 import { sumTokens, usedTokens, type T3Summary } from '@shared/usage'
 import { APP_NAMES, type ProjectSummary, type SessionApp } from '@shared/types'
@@ -27,8 +28,8 @@ export function UsagePage({ projects, onOpen }: { projects: ProjectSummary[] | n
       if (!stopped) setSummary(next)
     })
     read()
-    const timer = setInterval(read, 15_000)
-    return () => { stopped = true; clearInterval(timer) }
+    const timer = whileVisible(read, 15_000)
+    return () => { stopped = true; timer() }
   }, [])
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -58,7 +59,8 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
     return r.ts >= from && !!session && (!project || session.projectId === project.id) && (app === 'all' || session.agent === app)
   }), [rows, from, project, app, sessions])
   const total = sumTokens(shown.map((r) => r.tokens))
-  const bySession = useMemo(() => perSession(shown), [shown])
+  const [sort, setSort] = useState('recent')
+  const bySession = useMemo(() => perSession(shown, (id) => sessions.get(id)!.updatedAt, sort), [shown, sessions, sort])
 
   return (
     <>
@@ -101,7 +103,7 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
               <p className="mt-1 text-sm text-muted-foreground tabular-nums">
                 {error ? `The tokens could not be read. ${error}` : !rows ? <>&nbsp;</> : shown.length === 0 ? 'No token counts are available for these days.' : `${tokenCount(total.read)} input including cache writes, ${tokenCount(total.reused)} cached, ${tokenCount(total.written)} output.`}
               </p>
-              <Days rows={shown} days={days} />
+              <Days rows={shown} days={days} provider={(id) => sessions.get(id)!.agent} />
             </section>
             <div className="text-sm">
               <PlanLimitsSection />
@@ -111,7 +113,11 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
           {bySession.length > 0 && (
             <section aria-label="Sessions" className="pt-8">
               <div className={cn(COLUMNS, 'sticky top-0 z-10 border-b bg-background py-2 text-xs text-subtle')}>
-                <span>{count(bySession.length, 'session')}</span>
+                <span className="flex flex-wrap items-center gap-2">{count(bySession.length, 'session')}
+                  <select aria-label="Sort sessions" className="bg-background text-foreground" value={sort} onChange={(e) => setSort(e.target.value)}>
+                    <option value="recent">Last activity</option><option value="cost">Highest cost</option>
+                  </select>
+                </span>
                 <span className="hidden text-right lg:block">Requests</span>
                 <span className="hidden text-right lg:block">Input</span>
                 <span className="hidden text-right lg:block">Cached</span>

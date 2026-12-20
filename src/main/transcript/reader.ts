@@ -1,7 +1,7 @@
 import { closeSync, openSync, readSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 
-const CHUNK = 4 * 1024 * 1024
+const CHUNK = 512 * 1024
 const NEWLINE = 0x0a
 
 /** Bulky bookkeeping records Buildlog has no use for. Skipping them unparsed keeps large imports fast. */
@@ -37,8 +37,9 @@ export function readRecords(path: string, start: number, onRecord: (record: Reco
       if (record && typeof record === 'object') onRecord(record as Record<string, any>)
       return true
     }
+    // One buffer for the whole file. Whatever outlives a read is copied out of it.
+    const buffer = Buffer.allocUnsafe(CHUNK)
     for (;;) {
-      const buffer = Buffer.allocUnsafe(CHUNK)
       const read = readSync(fd, buffer, 0, CHUNK, position)
       if (read === 0) break
       position += read
@@ -58,6 +59,31 @@ export function readRecords(path: string, start: number, onRecord: (record: Reco
       if (tail.at(-1) === 0x7d && take(tail, false)) offset = position
     }
     return { offset }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** A text file, one line at a time, so a large one is never in memory as a whole. */
+export function* readLines(path: string): Generator<string> {
+  const fd = openSync(path, 'r')
+  try {
+    const buffer = Buffer.allocUnsafe(CHUNK)
+    let position = 0
+    let carry: Buffer[] = []
+    for (;;) {
+      const read = readSync(fd, buffer, 0, CHUNK, position)
+      if (read === 0) break
+      position += read
+      let from = 0
+      for (let at = buffer.indexOf(NEWLINE); at !== -1 && at < read; at = buffer.indexOf(NEWLINE, from)) {
+        yield carry.length ? Buffer.concat([...carry, buffer.subarray(from, at)]).toString('utf8') : buffer.toString('utf8', from, at)
+        carry = []
+        from = at + 1
+      }
+      if (from < read) carry.push(Buffer.from(buffer.subarray(from, read)))
+    }
+    if (carry.length) yield Buffer.concat(carry).toString('utf8')
   } finally {
     closeSync(fd)
   }

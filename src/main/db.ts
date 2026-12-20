@@ -60,6 +60,8 @@ CREATE TABLE IF NOT EXISTS places (list TEXT NOT NULL, id TEXT NOT NULL, place I
 CREATE TABLE IF NOT EXISTS names (kind TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (kind, id));
 CREATE TABLE IF NOT EXISTS deleted (session TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE INDEX IF NOT EXISTS sessions_project ON sessions (project, started_at);
+CREATE INDEX IF NOT EXISTS sessions_updated ON sessions (updated_at);
 `
 
 export interface StoryData {
@@ -157,6 +159,11 @@ export class Store {
   cursors(): Map<string, SessionCursor> {
     const rows = this.sql('SELECT id, path, size, mtime, offset, print, agents, parser, missing, error FROM sessions').all() as Row[]
     return new Map(rows.map((r) => [r.id, { ...r, missing: !!r.missing } as unknown as SessionCursor]))
+  }
+
+  codexThread(session: string): string | null {
+    const row = this.sql("SELECT state FROM sessions WHERE id = ? AND app = 'chatgpt'").get(session) as Row | undefined
+    return row?.state ? JSON.parse(row.state).native : null
   }
 
   parserState(session: string): ParserState | null {
@@ -310,13 +317,27 @@ export class Store {
     return { projects, sessions }
   }
 
-  projects(live: ReadonlySet<string> = new Set(), syncing: ReadonlySet<string> = new Set()): ProjectSummary[] {
-    const rows = this.sql(`SELECT s.id, s.project, s.title, s.title_source, s.started_at, s.updated_at, s.fork_of, s.version, s.branch, s.compactions, s.skipped, s.path, s.size, s.mtime, s.synced_at, s.missing, s.error, s.app, c.used context_used, c.model context_model, c.at context_at,
+  private sessionRows(where = '', ...values: string[]): Row[] {
+    return this.sql(`SELECT s.id, s.project, s.title, s.title_source, s.started_at, s.updated_at, s.fork_of, s.version, s.branch, s.compactions, s.skipped, s.path, s.size, s.mtime, s.synced_at, s.missing, s.error, s.app, c.used context_used, c.model context_model, c.at context_at,
         (SELECT COUNT(*) FROM entries e WHERE e.session = s.id AND e.counted = 1) prompts,
         (SELECT COUNT(DISTINCT path) FROM files f WHERE f.session = s.id) files,
         (SELECT COALESCE(NULLIF(summary, ''), prompt) FROM entries e WHERE e.session = s.id AND e.counted = 1 ORDER BY seq DESC LIMIT 1) last,
         (SELECT 1 FROM docs d WHERE d.session = s.id) doc
-      FROM sessions s LEFT JOIN contexts c ON c.session = s.id ORDER BY s.updated_at DESC`).all() as Row[]
+      FROM sessions s LEFT JOIN contexts c ON c.session = s.id ${where} ORDER BY s.updated_at DESC`).all(...values) as Row[]
+  }
+
+  /** Two folders can share a name. Then enough of the path is shown to tell them apart. Asks for every folder with something in it. */
+  private nameFor(names: { projects: Map<string, string> }): (project: string) => string {
+    const folders = this.sql("SELECT DISTINCT project FROM sessions s WHERE (error IS NOT NULL AND error <> '') OR EXISTS (SELECT 1 FROM entries e WHERE e.session = s.id AND e.counted = 1)").all() as Row[]
+    const plain = (id: string) => names.projects.get(id) ?? projectName(id)
+    const times = new Map<string, number>()
+    for (const { project } of folders) times.set(plain(project), (times.get(plain(project)) ?? 0) + 1)
+    return (id) => (names.projects.has(id) || (times.get(plain(id)) ?? 0) < 2 ? plain(id) : id.split(/[\\/]/).slice(-2).join('/'))
+  }
+
+  /** Every project with its sessions, or only the one asked for. */
+  projects(live: ReadonlySet<string> = new Set(), syncing: ReadonlySet<string> = new Set(), only?: string): ProjectSummary[] {
+    const rows = only === undefined ? this.sessionRows() : this.sessionRows('WHERE s.project = ?', only)
     const windows = this.windows()
     const names = this.customNames()
     const projects = new Map<string, ProjectSummary>()
@@ -330,13 +351,11 @@ export class Store {
       projects.set(session.projectId, project)
     }
     const list = [...projects.values()]
-    // Two folders can share a name. Show enough of the path to tell them apart.
+    const name = this.nameFor(names)
     for (const project of list) {
-      if (names.projects.has(project.id) || list.filter((p) => p.name === project.name).length < 2) continue
-      const label = project.path.split(/[\\/]/).slice(-2).join('/')
-      project.sessions.forEach((s) => (s.projectName = label))
+      project.name = name(project.id)
+      for (const session of project.sessions) session.projectName = project.name
     }
-    for (const project of list) project.name = project.sessions[0]!.projectName
     // What was put in place by hand stays there. Anything newer goes above it, latest first.
     const places = this.places()
     for (const project of list) {
@@ -413,13 +432,22 @@ export class Store {
     this.sql('DELETE FROM deleted').run()
   }
 
-  session(id: string): SessionSummary | null {
-    return this.projects().flatMap((p) => p.sessions).find((s) => s.id === id) ?? null
+  session(id: string, live: ReadonlySet<string> = new Set()): SessionSummary | null {
+    const [row] = this.sessionRows('WHERE s.id = ?', id)
+    if (!row) return null
+    const names = this.customNames()
+    const session = this.sessionRow(row, live, new Set(), this.windows(), names)
+    if (!session.promptCount && !session.syncError) return null
+    return { ...session, projectName: this.nameFor(names)(session.projectId) }
   }
 
   entries(session: string, live = false): EntrySummary[] {
     const files = new Map<string, Row[]>()
-    for (const f of this.sql('SELECT entry, display, path, kind, evidence, adds, dels FROM files WHERE session = ? ORDER BY ts').all(session) as Row[]) files.set(f.entry, [...(files.get(f.entry) ?? []), f])
+    for (const f of this.sql('SELECT entry, display, path, kind, evidence, adds, dels FROM files WHERE session = ? ORDER BY ts').all(session) as Row[]) {
+      const known = files.get(f.entry)
+      if (known) known.push(f)
+      else files.set(f.entry, [f])
+    }
     const work = new Map((this.sql("SELECT entry, SUM(routine = 0) commands, SUM(outcome = 'error') errors, SUM(outcome = 'error' AND resolved_by IS NULL AND routine = 0) unresolved FROM activities WHERE session = ? GROUP BY entry").all(session) as Row[]).map((r) => [r.entry, r]))
     const rows = this.sql('SELECT id, seq, kind, ts, end_ts, prompt, images, queued, rewound, interrupted, failed, finished, counted, summary, summary_source, types, report FROM entries WHERE session = ? ORDER BY seq').all(session) as Row[]
     const tokens = new Map((this.sql('SELECT entry, SUM(read) read, SUM(written) written, SUM(reused) reused FROM tokens WHERE session = ? GROUP BY entry').all(session) as Row[]).map((r) => [r.entry, { read: r.read, written: r.written, reused: r.reused } as TokenUse]))
@@ -653,6 +681,8 @@ export class Store {
   limits = (): PlanLimits | null => this.note('limits')
   saveLimits = (limits: PlanLimits): void => this.saveNote('limits', limits)
   windows = (): Record<string, number> => this.note('windows') ?? {}
+  prefs = (): Record<string, string> => this.note('prefs') ?? {}
+  savePrefs = (prefs: Record<string, string>): void => this.saveNote('prefs', prefs)
   saveWindow(model: string, size: number): void {
     const known = this.windows()
     if (known[model] !== size) this.saveNote('windows', { ...known, [model]: size })

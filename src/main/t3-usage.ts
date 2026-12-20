@@ -1,6 +1,7 @@
 import { priceReply } from './pricing'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { readLines } from './transcript/reader'
 import type { T3Bucket, T3Summary, TokenUse } from '@shared/usage'
 
 const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
@@ -64,7 +65,7 @@ export function codexSamples(dir: string): Map<string, Sample[]> {
     }
     apply(cache)
     if (existsSync(path + '.changes')) {
-      for (const line of readFileSync(path + '.changes', 'utf8').split('\n')) {
+      for (const line of readLines(path + '.changes')) {
         if (!line.trim()) continue
         const delta = JSON.parse(line)
         if (delta.version !== 21 || delta.baseId !== cache.baseId) continue

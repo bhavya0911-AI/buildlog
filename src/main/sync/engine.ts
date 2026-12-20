@@ -188,6 +188,7 @@ export class SyncEngine {
     for (const c of own) present.add(c.id)
 
     for (const [id, cursor] of cursors) {
+      if (id.startsWith('codex:')) continue
       if (cursor.missing === !present.has(id)) continue
       this.store.setMissing(id, !present.has(id))
       changed.push(id)

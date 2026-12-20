@@ -1,26 +1,34 @@
-import { useMemo } from 'react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { count, date, tokenCount } from '@/lib/format'
-import { axisStep, perDay } from '@/lib/usage'
+import { axisStep, perDay, providerDays } from '@/lib/usage'
 import { usedTokens, type UsageRow } from '@shared/usage'
 
-export function Days({ rows, days, aggregate = false }: { rows: UsageRow[]; days: number[]; aggregate?: boolean }) {
-  const list = useMemo(() => perDay(rows, days), [rows, days[0], days.length])
-  const step = axisStep(Math.max(...list.map((d) => usedTokens(d.tokens))))
+export function Days({ rows, days, aggregate = false, provider = (id) => id }: { provider?: (id: string) => string; rows: UsageRow[]; days: number[]; aggregate?: boolean }) {
+  const list = perDay(rows, days)
+  const series = providerDays(rows, days, provider).map((s, i) => ({
+    ...s, color: ['#d97757', '#5285ef', '#10b981'][i] ?? '#a78bfa',
+  }))
+  const step = axisStep(Math.max(...series.flatMap((s) => s.values)))
   const every = days.length <= 7 ? 1 : Math.ceil(days.length / 5)
   return (
     <div className="mt-5 grid grid-cols-[minmax(0,1fr)_2.75rem]">
+      <div className="col-span-2 mb-4 flex flex-wrap gap-4 text-xs text-muted-foreground">
+        {series.map((s) => <span key={s.name} className="flex items-center gap-1.5"><span className="size-2 rounded-sm" style={{ background: s.color }} />{s.name}</span>)}
+      </div>
       <div className="relative h-36">
         {[0, 1, 2].map((n) => <div key={n} className="absolute inset-x-0 border-t border-border" style={{ bottom: `${n * 50}%` }} />)}
         <div className="absolute inset-0 flex items-end">
-          {list.map((d) => {
+          {list.map((d, i) => {
+            const labels = series.map((s) => `${s.name} ${tokenCount(s.values[i]!)}`)
             const used = usedTokens(d.tokens)
             return (
               <Tooltip key={d.ts}>
-                <TooltipTrigger delay={0} render={<div role="img" tabIndex={used ? 0 : -1} aria-label={`${date(d.ts)}: ${tokenCount(used)} tokens`} className="flex h-full min-w-0 flex-1 items-end justify-center rounded-sm outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring" />}>
-                  {used > 0 && <span className="block w-[70%] max-w-6 rounded-t-[4px] bg-primary" style={{ height: `${Math.max(1.5, (used / step / 2) * 100)}%` }} />}
+                <TooltipTrigger delay={0} render={<div role="img" tabIndex={used ? 0 : -1} aria-label={`${date(d.ts)}: ${tokenCount(used)} tokens, ${labels.join(', ')}`} className="flex h-full min-w-0 flex-1 items-end justify-center rounded-sm outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring" />}>
+                  <span className="flex h-full w-[85%] max-w-16 items-end gap-[3%]">
+                    {series.map((s) => <span key={s.name} className="min-w-0 flex-1 rounded-t-sm" style={{ background: s.color, height: s.values[i] ? `${Math.max(1.5, s.values[i]! / step * 50)}%` : 0 }} />)}
+                  </span>
                 </TooltipTrigger>
-                <TooltipContent><span className="flex flex-col"><span className="font-medium">{tokenCount(used)} tokens</span><span className="opacity-75">{date(d.ts)}{!aggregate && ', ' + count(d.requests, 'request')}</span></span></TooltipContent>
+                <TooltipContent><span className="flex flex-col"><span className="font-medium">{tokenCount(used)} tokens</span>{labels.map((label) => <span key={label}>{label}</span>)}<span className="opacity-75">{date(d.ts)}{!aggregate && ', ' + count(d.requests, 'request')}</span></span></TooltipContent>
               </Tooltip>
             )
           })}

@@ -46,7 +46,7 @@ export function stopJob(key: string): void {
   if (now?.phase === 'running') void window.buildlog.cancelAi(now.jobId)
 }
 
-/** Errors from the main process arrive wrapped in Electron's own words. */
+/** Errors from behind the page can arrive wrapped in the words of whatever carried them. */
 export const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
 
 /** One Claude run per key. `runs` goes up each time one ends, which is the cue to reload its result. */

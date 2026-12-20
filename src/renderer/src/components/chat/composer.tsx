@@ -14,6 +14,7 @@ export const MODES: [ChatMode, string, string][] = [
 ]
 
 interface ComposerProps {
+  claude?: boolean
   options: ChatOptions
   models: ChatModel[]
   onOptions: (options: ChatOptions) => void
@@ -41,7 +42,7 @@ function readImage(file: File): Promise<ChatImage> {
   })
 }
 
-export function Composer({ options, models, onOptions, running, waiting, draft, onDraft, onSend, onStop, placeholder, note, rows = 1, meter }: ComposerProps) {
+export function Composer({ claude = true, options, models, onOptions, running, waiting, draft, onDraft, onSend, onStop, placeholder, note, rows = 1, meter }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const [images, setImages] = useState<ChatImage[]>([])
@@ -81,7 +82,7 @@ export function Composer({ options, models, onOptions, running, waiting, draft, 
           onChange={(e) => onDraft(e.target.value)}
           onPaste={(e) => {
             const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'))
-            if (!files.length) return
+            if (!claude || !files.length) return
             e.preventDefault()
             void attach(files)
           }}
@@ -91,14 +92,16 @@ export function Composer({ options, models, onOptions, running, waiting, draft, 
             submit()
           }} />
         <InputGroupAddon align="block-end" className="gap-1">
+          {claude && <>
           <input ref={picker} type="file" hidden multiple accept={IMAGE_TYPES.join(',')} onChange={(e) => { void attach([...(e.target.files ?? [])]); e.target.value = '' }} />
           <Hint label="Attach images" side="top"><InputGroupButton size="icon-xs" aria-label="Attach images" onClick={() => picker.current?.click()}><PlusIcon /></InputGroupButton></Hint>
           <Pick label="Mode" value={options.mode} shown={MODES.find(([id]) => id === options.mode)?.[1] ?? 'Auto'} options={MODES.map(([id, name, help]) => [id, name, help])} onChange={(mode) => onOptions({ ...options, mode: mode as ChatMode })} />
+          </>}
           <Pick label="Model" value={options.model} shown={model?.name ?? options.model} options={models.map((m) => [m.id, m.name, m.description])} onChange={(id) => onOptions({ ...options, model: id })} />
           <span className="flex-1" />
           {meter}
           {running ? (
-            <Hint label="Stop Claude" side="top"><InputGroupButton size="icon-xs" variant="outline" aria-label={waiting ? 'Stop Claude' : 'Stop'} onClick={onStop}><SquareIcon className="size-2.5! fill-current" /></InputGroupButton></Hint>
+            <Hint label="Stop response" side="top"><InputGroupButton size="icon-xs" variant="outline" aria-label={waiting ? 'Stop response' : 'Stop'} onClick={onStop}><SquareIcon className="size-2.5! fill-current" /></InputGroupButton></Hint>
           ) : (
             <InputGroupButton type="submit" size="icon-xs" variant="default" aria-label="Send" aria-disabled={!draft.trim()} className="aria-disabled:opacity-40"><ArrowUpIcon /></InputGroupButton>
           )}
