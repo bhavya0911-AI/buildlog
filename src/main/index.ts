@@ -13,6 +13,8 @@ import { ChatManager, type ChatPlace } from './chat/manager'
 import { withChats } from './chat/pending'
 import { sessionCwd } from './chat/where'
 import { CHAT_MODES, IMAGE_COUNT, IMAGE_LIMIT, IMAGE_TYPES, type ChatAnswer, type ChatImage, type ChatOptions } from '@shared/chat'
+import { LimitReader } from './limits'
+import { mergeLimits, type ProviderLimits } from '@shared/usage'
 import { t3Summary } from './t3-usage'
 import { projectTimeline } from './project-timeline'
 import { whatsNew } from './whats-new'
@@ -30,6 +32,7 @@ let ai: AiJobs
 let stories: StoryJobs
 const antigravity = new AntigravityAgent()
 let chats: ChatManager
+let limits: LimitReader
 /** Folders you picked for a new session. Claude is only started in these and in known projects. */
 const chosen = new Set<string>()
 let status: SyncStatus = { phase: 'starting', mode: 'polling', pollSeconds: 3, roots: [], lastScanAt: null, progress: null, errors: [] }
@@ -162,6 +165,10 @@ function registerIpc(): void {
   handle('t3-usage', () => t3Summary(join(homedir(), '.t3', 'userdata')))
   handle('usage', () => store.usage())
   handle('plan-limits', () => store.limits())
+  handle('provider-limits', () => {
+    limits.refresh()
+    return store.providerLimits()
+  })
   handle('search', (query) => store.search(String(query)))
   handle('search-session', (id, query) => store.searchSession(String(id), String(query)))
   handle('sync-status', () => status)
@@ -351,21 +358,29 @@ const look = (theme: Theme): Look => ({
   lights: isPanelTheme(theme) ? { x: 26, y: 28 } : { x: 16, y: 18 }, prefs: store.prefs(),
 })
 
+function learnLimits(next: ProviderLimits): void {
+  store.saveProviderLimits(next)
+  send('provider-limits', next)
+  if (next.claude) send('plan-limits', next.claude)
+}
+
 async function start(): Promise<void> {
   const data = dataDir()
   mkdirSync(data, { recursive: true })
   store = new Store(join(data, 'buildlog.db'))
   ai = new AiJobs(store, join(data, 'claude-workdir'), (event: AiEvent) => send('ai-event', event))
+  // An empty folder, so no project's settings are in view.
+  const idle = join(data, 'claude-workdir')
+  mkdirSync(idle, { recursive: true })
+  let open = true
+  limits = new LimitReader(idle, (next) => open && learnLimits(next))
   stories = new StoryJobs(store, ai, () => roots().filter((r) => r.exists).map((r) => r.path))
   chats = new ChatManager({ antigravity, chatgpt: new CodexAgent(store), claude: new ClaudeAgent(claudeForChat) }, (event) => {
     send('chat-event', event)
     if (event.type === 'chat' || event.type === 'status') send('changed', [event.type === 'chat' ? event.chat.sessionId : event.sessionId])
   }, {
     models: (models) => void (models.length && store.saveSettings({ chatModels: models })),
-    limits: (limits) => {
-      store.saveLimits(limits)
-      send('plan-limits', limits)
-    },
+    limits: (limits) => learnLimits({ claude: mergeLimits(store.limits(), limits) }),
     window: (model, size) => store.saveWindow(model, size),
   })
   registerIpc()
@@ -374,6 +389,7 @@ async function start(): Promise<void> {
     chats.closeAll()
     ai.cancelAll()
     post({ type: 'stop' })
+    open = false
     store.close()
   })
   openWindow(look(store.settings().theme))

@@ -39,7 +39,7 @@ export async function providerModels(agent: AgentId): Promise<ChatModel[]> {
 }
 
 export function jsonProcess(file: string, args: string[], cwd: string, receive: (message: any) => void, closed: (error: string | null) => void) {
-  const child = spawn(file, args, { cwd, env: cleanEnv() })
+  const child = spawn(file, args, { cwd, env: cleanEnv(file.includes('/') ? file : undefined) })
   let buffer = '', error = ''
   const read = (line: string) => {
     if (!line.trim()) return

@@ -13,6 +13,7 @@ import { Hint, isMac, mod } from '@/components/hint'
 import { RowMenu } from '@/components/row-menu'
 import { LiveDot } from '@/components/sync-badge'
 import { useReorder } from '@/hooks/use-reorder'
+import { LimitRings } from '@/components/usage/limit-rings'
 import { AppLogo } from '@/components/app-logo'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { ago, fullDate } from '@/lib/format'
@@ -69,6 +70,7 @@ export function AppSidebar({ shown, apps, app, pick, projects, activeSession, ac
             <SidebarTrigger className="ml-auto text-muted-foreground" />
           </Hint>
         </div>
+        <LimitRings onOpen={then(onUsage)} />
         <SidebarMenu className="px-2">
           <SidebarMenuItem>
             <SidebarMenuButton isActive={starting} aria-current={starting ? 'page' : undefined} onClick={then(onNew)}>

@@ -107,7 +107,7 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
             </section>
             <div className="text-sm">
               <PlanLimitsSection />
-              <p className="mt-4 text-xs text-subtle">These cover everything on your Claude plan, not only Buildlog. They update when Claude replies in a Buildlog chat. T3 Code plan limits are unavailable here.</p>
+              <p className="mt-4 text-xs text-subtle">These cover everything on your Claude plan, not only Buildlog. They update every few minutes. The rings at the top of the sidebar show Codex and Antigravity too.</p>
             </div>
           </div>
           {bySession.length > 0 && (

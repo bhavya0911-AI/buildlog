@@ -121,12 +121,13 @@ Prompt and build from inside Buildlog, with the timeline next to the chat.
 ## Tokens and limits
 
 - **Context window.** The ring beside the message box shows how full Claude's context window is. Click it for what fills it and your plan limits. It turns orange when it is almost full. What fills it is only known once Claude has replied in a Buildlog chat. For other sessions the total comes from the transcript, so it is a close estimate.
+- **Plan limits.** The rings above **New session** show how much of your Claude (orange), Codex (green) and Antigravity (blue) plans is used. The outer ring and the number under it are the weekly limit. The inner ring and the number inside it are the 5-hour limit. Point at one for reset times, or click it to open Usage. If Antigravity has several groups of models, the fullest one is shown.
 - **Each request.** The timeline shows the tokens every request used, subagents included.
 - **Usage → T3 Code.** When a compatible local daily summary is available, Buildlog shows its reporting period, snapshot time, daily totals, model breakdown, estimated costs and cache savings. Open Usage in T3 Code to refresh its saved data. Buildlog checks for updates every 15 seconds while Usage is open. Estimates can differ from your bill.
 - **Usage → Sessions.** Filter imported requests by project, provider or date. These totals can differ from T3’s overview because that includes usage outside the imported threads. Codex samples are matched by native thread ID and attributed to the preceding request by timestamp. Native helpers without their own imported thread count toward the parent. Each day has separate bars for Claude, Antigravity and ChatGPT. Sessions appear in order of last activity. Choose **Highest cost** to sort by estimated price.
 - **Session costs.** The **Est. cost** column and filtered total use standard USD rates per model from a bundled December 2026 snapshot of T3’s LiteLLM rate data. Each response is priced separately, including cache reads and writes. Claude writes default to the five-minute rate when the duration is missing. An asterisk marks a subtotal for known rates, and a dash means no price is available. These estimates exclude subscription fees, provider discounts and custom pricing. They work offline without T3.
 - **Token calculation.** Total tokens include uncached input, cache reads, cache writes and output. Thinking is part of output. Cache hit rate is the share of input tokens served from cache. The two views are independent and never added together.
-- **Where the numbers come from.** The transcripts on your computer, and what Claude Code says while it replies in a Buildlog chat. Buildlog never contacts Claude to look up a limit, so each shows when it was last updated.
+- **Where the numbers come from.** Token counts come from the transcripts on your computer and what Claude Code says while it replies in a Buildlog chat. For limits, Buildlog asks the installed `claude`, `codex` and `agy` tools when it opens and every 5 minutes while its window is visible. They look the limits up with your own sign-in. No message is sent to a model, so this uses no tokens.
 
 ## Antigravity
 
@@ -137,7 +138,7 @@ Buildlog also shows conversations from Antigravity, Google's coding agent, next 
 - Titles and project folders come from Antigravity's own list when it has them. Conversations without a folder are under "No project folder".
 - Antigravity sessions are marked with its logo. The Chat tab can continue Antigravity CLI sessions in their project folder.
 - Tabs at the top of the sidebar show all sessions, only Claude Code ones or only Antigravity ones. The choice is remembered. Moving sessions while one app is shown leaves the hidden ones where they were.
-- On the Usage page, "All apps", "Claude Code" and "Antigravity" split the totals. Antigravity's plan limits are not shown, because it does not save them.
+- On the Usage page, "All apps", "Claude Code" and "Antigravity" split the totals. Antigravity's plan limits are in the rings at the top of the sidebar.
 
 ## Order and deleting
 
@@ -222,7 +223,7 @@ It is written on this computer, without AI, so it uses no tokens and sends nothi
 ## Privacy
 
 - Everything is stored in one SQLite file. Settings shows where it is.
-- Nothing is uploaded. The window's security policy blocks all network access.
+- Buildlog uploads nothing itself, and the window's security policy blocks all network access. To show your plan limits, it runs your signed-in `claude`, `codex` and `agy` tools, which contact their own services. Nothing from your sessions is part of that.
 - Plans stay in that file too. They are never sent to Claude, only copied when you choose to.
 - Session history goes to Claude only when you generate documentation or a story, rewrite a section, or ask a question. Buildlog says what is sent before it starts. It runs `claude -p` through your own account with every tool turned off, outside your project, without saving or resuming a session.
 - The provider you select in chat can read and change files in your project. It starts only when you send a message, only in the folder you picked or the session's own folder, and only that session's history is used. Claude can change files there, as in Claude Code itself. Keys Buildlog recognises are hidden in what the chat shows, but Claude itself still sees your files.

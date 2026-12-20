@@ -7,7 +7,7 @@ import { knownTheme } from '@shared/types'
 import { DEFAULT_CHAT, DEFAULT_MODELS } from '@shared/chat'
 import { FIELD_RANK, searchTerms } from '@shared/search'
 import type { PlanDoc } from '@shared/plan'
-import { usedTokens, windowFor, type PlanLimits, type TokenUse, type UsageRow } from '@shared/usage'
+import { usedTokens, windowFor, type PlanLimits, type ProviderLimits, type TokenUse, type UsageRow } from '@shared/usage'
 import { labelOf } from './whats-new'
 import type { FinalEntry } from './transcript/finalize'
 import type { ParserState, SessionMeta } from './transcript/parser'
@@ -680,6 +680,15 @@ export class Store {
 
   limits = (): PlanLimits | null => this.note('limits')
   saveLimits = (limits: PlanLimits): void => this.saveNote('limits', limits)
+  /** Claude's are kept where they always were. */
+  providerLimits = (): ProviderLimits => {
+    const claude = this.limits()
+    return { ...this.note<ProviderLimits>('provider-limits'), ...(claude && { claude }) }
+  }
+  saveProviderLimits = ({ claude, ...others }: ProviderLimits): void => {
+    if (claude) this.saveLimits(claude)
+    if (Object.keys(others).length) this.saveNote('provider-limits', { ...this.note<ProviderLimits>('provider-limits'), ...others })
+  }
   windows = (): Record<string, number> => this.note('windows') ?? {}
   prefs = (): Record<string, string> => this.note('prefs') ?? {}
   savePrefs = (prefs: Record<string, string>): void => this.saveNote('prefs', prefs)

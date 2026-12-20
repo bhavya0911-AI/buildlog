@@ -34,6 +34,7 @@ Paths in the UI column are relative to `src/renderer/src/`. Backend paths are re
 | Merge project threads by time | `components/project/project-timeline.tsx`, `components/session/timeline.tsx` | `main/project-timeline.ts`, `Store.searchProject()` | project-timeline |
 | Change timeline evidence or labels | `components/session/`, `lib/session-facts.ts` | `main/transcript/`, `main/sync/engine.ts` | sync, rewind, labels, session-facts |
 | Change search or exports | `components/search-palette.tsx` | `shared/search.ts`, `main/db.ts`, `main/export.ts` | search-rank, search-export |
+| Change plan limits | `main/limits.ts`, `components/usage/limit-rings.tsx`, `components/usage/meter.tsx` | `shared/usage.ts`, `Store.providerLimits()`, `main/index.ts` | limits, usage |
 | Change usage totals | `components/usage/`, `lib/usage.ts` | `shared/usage.ts`, `main/t3-usage.ts`, `Store.usage()` | usage, antigravity, t3-usage, t3 |
 | Change project plans or recent activity | `components/project/`, `lib/plan-editor.ts` | `shared/plan.ts`, `main/whats-new.ts` | plan, whats-new |
 | Change docs, Q&A or stories | `components/session/`, `components/project/`, `hooks/use-ai-job.ts` | `main/ai/`, `main/story/` | story, search-export |

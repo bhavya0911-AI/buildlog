@@ -1,5 +1,5 @@
 import type { PlanDoc } from './plan'
-import type { ContextUse, PlanLimits, TokenUse, UsageRow, T3Summary } from './usage'
+import type { ContextUse, PlanLimits, ProviderLimits, TokenUse, UsageRow, T3Summary } from './usage'
 import type { ChatAnswer, ChatEvent, ChatImage, ChatModel, ChatOptions, ChatSnapshot, Elsewhere } from './chat'
 
 /**
@@ -538,8 +538,10 @@ export interface BuildlogApi {
   /** The tokens of every request, each counted once. */
   getT3Usage(): Promise<T3Summary | null>
   getUsage(): Promise<UsageRow[]>
-  /** Your plan's limits, as Claude Code last passed them on in a chat. */
+  /** Your Claude plan's limits, as Claude Code last passed them on. */
   getPlanLimits(): Promise<PlanLimits | null>
+  /** Every agent's limits as last known. Newer ones follow through `onProviderLimits`. */
+  getProviderLimits(): Promise<ProviderLimits>
   search(query: string): Promise<SessionMatch[]>
   /** Every matching request in the session, newest first. */
   searchSession(sessionId: string, query: string): Promise<SearchHit[]>
@@ -595,6 +597,8 @@ export interface BuildlogApi {
   chooseFolder(): Promise<string | null>
   onChatEvent(listener: (event: ChatEvent) => void): () => void
   onPlanLimits(listener: (limits: PlanLimits) => void): () => void
+  /** Only the agents that have something new. */
+  onProviderLimits(listener: (limits: ProviderLimits) => void): () => void
   onChanged(listener: (sessionIds: string[]) => void): () => void
   onSyncStatus(listener: (status: SyncStatus) => void): () => void
   onAiEvent(listener: (event: AiEvent) => void): () => void

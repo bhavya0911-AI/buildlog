@@ -1,3 +1,5 @@
+import type { AgentId } from './chat'
+
 /** Provider token counts for one reply or aggregate. */
 export interface TokenUse {
   /** Import-time pricing coverage, retained in usage rows. */
@@ -63,7 +65,16 @@ export interface PlanLimits {
   limits: PlanLimit[]
 }
 
+/** The last known limits of each agent. */
+export type ProviderLimits = Partial<Record<AgentId, PlanLimits>>
+
 const LIMIT_NAMES: Record<string, string> = { five_hour: '5-hour limit', seven_day: 'Weekly limit', seven_day_opus: 'Weekly Opus limit', seven_day_sonnet: 'Weekly Sonnet limit' }
+
+export const limitIn = (id: string, used: number, resets: number | null): PlanLimit => ({ id, name: LIMIT_NAMES[id]!, used: Math.min(1, Math.max(0, used)), resets })
+
+/** A reply can mention only one window. The others still hold. */
+export const mergeLimits = (old: PlanLimits | null | undefined, next: PlanLimits): PlanLimits =>
+  ({ at: next.at, limits: [...next.limits, ...(old?.limits.filter((o) => !next.limits.some((n) => n.id === o.id)) ?? [])] })
 
 /** Reads the plan limits Claude Code passes on with a reply. Limits Buildlog has no name for are left out. */
 export function readLimits(info: unknown, at: number): PlanLimits | null {
@@ -73,7 +84,7 @@ export function readLimits(info: unknown, at: number): PlanLimits | null {
   const limits = Object.keys(LIMIT_NAMES).flatMap((id): PlanLimit[] => {
     const one = windows[id]
     if (typeof one?.utilization !== 'number' || !Number.isFinite(one.utilization)) return []
-    return [{ id, name: LIMIT_NAMES[id]!, used: Math.min(1, Math.max(0, one.utilization)), resets: typeof one.resetsAt === 'number' ? one.resetsAt * 1000 : null }]
+    return [limitIn(id, one.utilization, typeof one.resetsAt === 'number' ? one.resetsAt * 1000 : null)]
   })
   return limits.length ? { at, limits } : null
 }
