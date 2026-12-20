@@ -1,3 +1,5 @@
+import { findT3, readT3, t3Root, type T3Conversation } from './t3'
+import { redact } from '@shared/redact'
 import { existsSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -32,6 +34,7 @@ const pause = () => new Promise<void>((done) => setImmediate(done))
 export class SyncEngine {
   private roots: Root[] = []
   private antigravity: Root[] = []
+  private t3?: Root
   /** Antigravity helpers whose conversation is not known yet, by size and time, so they are not read again and again. */
   private orphans = new Map<string, string>()
   private watchers = new Map<string, FSWatcher>()
@@ -50,7 +53,7 @@ export class SyncEngine {
 
   status(): SyncStatus {
     const watching = this.options.autoSync !== false && this.watchers.size > 0 && !this.watchFailed
-    return { phase: this.phase, mode: watching ? 'watching' : 'polling', pollSeconds: watching ? WATCHING_POLL : FALLBACK_POLL, roots: [...this.roots, ...this.antigravity], lastScanAt: this.lastScanAt, progress: this.progress, errors: [...this.errors.values()] }
+    return { phase: this.phase, mode: watching ? 'watching' : 'polling', pollSeconds: watching ? WATCHING_POLL : FALLBACK_POLL, roots: [...this.roots, ...this.antigravity, ...(this.t3?.exists ? [this.t3] : [])], lastScanAt: this.lastScanAt, progress: this.progress, errors: [...this.errors.values()] }
   }
 
   configure(options: Partial<EngineOptions>): Promise<void> {
@@ -98,6 +101,7 @@ export class SyncEngine {
 
   private locate(): void {
     this.roots = findRoots({ env: this.options.env, home: this.options.home, shellConfigDir: this.options.shellConfigDir, extra: this.options.extraRoots })
+    this.t3 = t3Root(this.options.home ?? homedir())
     this.antigravity = findAntigravityRoots(this.options.home ?? homedir())
   }
 
@@ -157,20 +161,34 @@ export class SyncEngine {
     const stale = files.filter((file) => force.has(file.sessionId) || this.isStale(file, cursors.get(file.sessionId)))
     const present = new Set(files.map((f) => f.sessionId))
     const changed: string[] = []
-    const conversations = findConversations(this.antigravity).filter((c) => !deleted.has(c.id))
+    const threads = new Map<string, T3Conversation>()
+    try {
+      for (const file of findT3(this.t3!)) {
+        if (!deleted.has(file.id)) threads.set(file.id, file)
+      }
+      this.errors.delete('t3')
+    } catch (error) {
+      this.errors.set('t3', `T3 Code: ${error instanceof Error ? error.message : String(error)}`)
+      for (const id of cursors.keys()) if (id.startsWith('t3:')) present.add(id)
+    }
+    const conversations = [...findConversations(this.antigravity), ...threads.values()].filter((c) => !deleted.has(c.id))
     const lists = new Map(this.antigravity.filter((r) => r.exists).map((r) => [r.path, readConversationList(r.path)]))
-    const infoOf = (c: Conversation) => lists.get(c.root)?.get(c.id) ?? null
+    const infoOf = (c: Conversation) => {
+      const thread = threads.get(c.id)?.t3
+      return thread ? { title: redact(thread.title), folder: thread.folder, parent: null } : lists.get(c.root)?.get(c.id) ?? null
+    }
     const helpers = new Map<string, Conversation[]>()
     for (const c of conversations) {
       const parent = infoOf(c)?.parent
       if (parent) helpers.set(parent, [...(helpers.get(parent) ?? []), c])
     }
     const own = conversations.filter((c) => !infoOf(c)?.parent && this.orphans.get(c.id) !== `${c.size}:${c.mtimeMs}`)
-    const key = (c: Conversation) => JSON.stringify({ info: infoOf(c), helpers: (helpers.get(c.id) ?? []).map((h) => `${h.id}:${h.size}:${h.mtimeMs}`) })
+    const key = (c: Conversation) => JSON.stringify({ info: infoOf(c), revision: threads.get(c.id)?.t3.revision, helpers: (helpers.get(c.id) ?? []).map((h) => `${h.id}:${h.size}:${h.mtimeMs}`) })
     const staleOwn = own.filter((c) => { const cursor = cursors.get(c.id); return force.has(c.id) || !cursor || cursor.size !== c.size || cursor.mtime !== c.mtimeMs || cursor.path !== c.path || cursor.parser !== PARSER_VERSION || cursor.agents !== key(c) })
     for (const c of own) present.add(c.id)
 
     for (const [id, cursor] of cursors) {
+      if (id.startsWith('codex:')) continue
       if (cursor.missing === !present.has(id)) continue
       this.store.setMissing(id, !present.has(id))
       changed.push(id)
@@ -199,11 +217,11 @@ export class SyncEngine {
     for (const [index, c] of staleOwn.entries()) {
       if (this.stopped) return
       try {
-        if (this.syncConversation(c, infoOf(c), helpers.get(c.id) ?? [], key(c), cursors.has(c.id))) this.errors.delete(c.id)
+        if (this.syncConversation(c, infoOf(c), helpers.get(c.id) ?? [], key(c), cursors.has(c.id), threads.get(c.id))) this.errors.delete(c.id)
         else this.orphans.set(c.id, `${c.size}:${c.mtimeMs}`)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        this.errors.set(c.id, `Antigravity ${c.id.slice(0, 8)}: ${message}`)
+        this.errors.set(c.id, `${threads.has(c.id) ? 'T3 Code' : 'Antigravity'} ${c.id.slice(0, 8)}: ${message}`)
         this.store.setError(c.id, c.path, message)
       }
       this.progress = { done: stale.length + index + 1, total }
@@ -285,10 +303,11 @@ export class SyncEngine {
     })
   }
 
-  /** One Antigravity conversation. False when it turned out to be a helper another conversation started. */
-  private syncConversation(file: Conversation, info: ConversationInfo | null, helpers: Conversation[], key: string, known: boolean): boolean {
+  /** One read-only conversation. False when it turned out to be a helper another conversation started. */
+  private syncConversation(file: Conversation, info: ConversationInfo | null, helpers: Conversation[], key: string, known: boolean, thread?: T3Conversation): boolean {
     const { store } = this
-    const parsed = readConversation(file)
+    let parsed = thread && !thread.transcript ? readT3(thread) : readConversation(file)
+    if (thread && parsed.helper) parsed = readT3(thread)
     if (parsed.helper) return false
     const home = this.options.home ?? homedir()
     const folder = info?.folder ?? null
@@ -307,8 +326,8 @@ export class SyncEngine {
         if (owner) store.saveAgentWork(file.id, owner, helper.id, [], [], work.tokens)
       }
       store.saveSession(file.id, {
-        project: folder ?? NO_PROJECT, title, titleSource: info?.title ? 'generated' : 'prompt', meta, path: file.path, size: file.size, mtime: file.mtimeMs, offset: file.size,
-        print: '', agents: key, parser: PARSER_VERSION, state: '', app: 'antigravity',
+        project: folder ? projectKey(folder) : NO_PROJECT, title: redact(title), titleSource: info?.title ? 'generated' : 'prompt', meta, path: file.path, size: file.size, mtime: file.mtimeMs, offset: file.size,
+        print: '', agents: key, parser: PARSER_VERSION, state: '', app: thread?.t3.provider === 'codex' ? 'chatgpt' : 'antigravity',
       })
     })
     return true

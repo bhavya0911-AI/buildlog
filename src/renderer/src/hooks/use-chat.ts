@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { chatState, type ChatEvent, type ChatSnapshot, type Elsewhere } from '@shared/chat'
+import { whileVisible } from '@/lib/visible'
 
 const api = window.buildlog
 const chats = new Map<string, ChatSnapshot>()
@@ -72,11 +73,11 @@ export function useElsewhere(sessionId: string, updatedAt: number): Elsewhere {
     let stopped = false
     const check = () => void api.chatElsewhere(sessionId).then((value) => !stopped && setState({ id: sessionId, value }), () => {})
     check()
-    const timer = setInterval(check, 5_000)
+    const timer = whileVisible(check, 5_000)
     window.addEventListener('focus', check)
     return () => {
       stopped = true
-      clearInterval(timer)
+      timer()
       window.removeEventListener('focus', check)
     }
   }, [sessionId, updatedAt])

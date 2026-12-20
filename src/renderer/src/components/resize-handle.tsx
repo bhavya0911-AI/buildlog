@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
+import { getPref, setPref } from '@/lib/prefs'
 import { cn } from '@/lib/utils'
 
 /** A panel width you set by dragging its edge. Kept on this computer, for next time. */
 export function usePanelWidth(key: string, initial: number, min: number, max: number) {
   const clamp = useCallback((n: number) => Math.round(Math.min(max, Math.max(min, n))), [min, max])
   const [width, setWidth] = useState(() => {
-    const saved = Number(localStorage.getItem(`width:${key}`))
+    const saved = Number(getPref(`width:${key}`))
     return saved ? clamp(saved) : initial
   })
   useEffect(() => {
-    if (width === initial) localStorage.removeItem(`width:${key}`)
-    else localStorage.setItem(`width:${key}`, String(width))
+    setPref(`width:${key}`, width === initial ? null : String(width))
   }, [key, width, initial])
   return { width, setWidth: (n: number) => setWidth(clamp(n)), reset: () => setWidth(initial), min, max, initial }
 }

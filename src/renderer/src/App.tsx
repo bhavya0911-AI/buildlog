@@ -1,3 +1,4 @@
+import type { SessionApp } from '@shared/types'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { SidebarInset, SidebarProvider, useSidebar } from '@/components/ui/sidebar'
@@ -8,21 +9,33 @@ import { ErrorBoundary } from '@/components/error-boundary'
 import { DeleteDialog, type DeleteTarget } from '@/components/delete-dialog'
 import { RenameDialog, type RenameTarget } from '@/components/rename-dialog'
 import { Home } from '@/components/home'
-import { ProjectView, type ProjectTab } from '@/components/project/project-view'
-import { SearchPalette } from '@/components/search-palette'
-import { SessionView } from '@/components/session/session-view'
+import type { ProjectTab } from '@/components/project/project-view'
 import type { JumpTarget } from '@/components/session/timeline'
 import { ResizeHandle, usePanelWidth } from '@/components/resize-handle'
-import { UsagePage } from '@/components/usage/usage-page'
-import { SettingsDialog } from '@/components/settings-dialog'
-import { NewSession } from '@/components/chat/new-session'
 import { errorText, onJobEnd, stopJob } from '@/hooks/use-ai-job'
+import { getPref, setPref } from '@/lib/prefs'
 import { useClaude, useProjects, useSettings, useSyncStatus, useTheme, useTick } from '@/hooks/use-data'
+
+// Loaded the first time they are opened, so a window left on the list does not carry all of them.
+const SessionView = lazy(() => import('@/components/session/session-view').then((m) => ({ default: m.SessionView })))
+const ProjectView = lazy(() => import('@/components/project/project-view').then((m) => ({ default: m.ProjectView })))
+const UsagePage = lazy(() => import('@/components/usage/usage-page').then((m) => ({ default: m.UsagePage })))
+const SettingsDialog = lazy(() => import('@/components/settings-dialog').then((m) => ({ default: m.SettingsDialog })))
+const NewSession = lazy(() => import('@/components/chat/new-session').then((m) => ({ default: m.NewSession })))
+const SearchPalette = lazy(() => import('@/components/search-palette').then((m) => ({ default: m.SearchPalette })))
 
 const Dials = __DIALKIT__ ? lazy(() => import('@/dev/dials')) : null
 
 export function App() {
   const { projects, error, arrange, rename: saveName } = useProjects()
+  const apps = useMemo(() => new Set((projects ?? []).flatMap((p) => p.sessions.map((s) => s.agent))), [projects])
+  const [picked, setPicked] = useState<SessionApp | 'all'>(() => (getPref('sidebar-app') as SessionApp | null) ?? 'all')
+  const app = apps.size > 1 && apps.has(picked as SessionApp) ? picked : 'all'
+  const pick = (next: SessionApp | 'all') => {
+    setPicked(next)
+    setPref('sidebar-app', next === 'all' ? null : next)
+  }
+  const shown = useMemo(() => (app === 'all' || !projects ? projects : projects.map((p) => ({ ...p, sessions: p.sessions.filter((s) => s.agent === app) })).filter((p) => p.sessions.length)), [projects, app])
   const sync = useSyncStatus()
   const { settings, update, addRoot, remember } = useSettings()
   const { status: claude, check } = useClaude()
@@ -39,6 +52,8 @@ export function App() {
   const [syncing, setSyncing] = useState(false)
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null)
   const [renaming, setRenaming] = useState<RenameTarget | null>(null)
+  const searched = useOpened(searching)
+  const configured = useOpened(configuring)
   useTheme(settings?.theme)
   useTick(30_000)
 
@@ -138,10 +153,10 @@ export function App() {
     <TooltipProvider delay={450}>
       <SidebarProvider className="h-svh min-h-0" style={{ '--sidebar-width': `${sidebar.width}px` } as React.CSSProperties}>
         <SidebarEdge panel={sidebar} />
-        <AppSidebar usage={usage} onUsage={() => setUsage(true)} projects={projects} activeSession={usage || starting ? null : (session?.id ?? null)} activeProject={usage || starting ? null : (project?.id ?? null)} home={!usage && !starting && !session && !project} starting={!usage && starting !== null} onNew={() => { setUsage(false); setStarting({ project: session?.projectId ?? project?.id ?? null }) }} sync={sync} onHome={() => { setUsage(false); setStarting(null); setSessionId(null); setProjectId(null) }} onOpen={open} onOpenProject={openProject} onArrange={move} onRename={setRenaming} onDelete={setDeleting} onSearch={() => setSearching(true)} onSettings={() => setConfiguring(true)} />
+        <AppSidebar shown={shown} apps={apps} app={app} pick={pick} usage={usage} onUsage={() => setUsage(true)} projects={projects} activeSession={usage || starting ? null : (session?.id ?? null)} activeProject={usage || starting ? null : (project?.id ?? null)} home={!usage && !starting && !session && !project} starting={!usage && starting !== null} onNew={() => { setUsage(false); setStarting({ project: session?.projectId ?? project?.id ?? null }) }} sync={sync} onHome={() => { setUsage(false); setStarting(null); setSessionId(null); setProjectId(null) }} onOpen={open} onOpenProject={openProject} onArrange={move} onRename={setRenaming} onDelete={setDeleting} onSearch={() => setSearching(true)} onSettings={() => setConfiguring(true)} />
         <SidebarInset className="h-svh min-w-0 overflow-hidden">
           <ErrorBoundary resetKey={usage ? 'usage' : starting ? 'new' : session ? `s:${session.id}` : project ? `p:${project.id}` : 'home'}>
-            {usage ? (
+            <Suspense>{usage ? (
               <UsagePage projects={projects} onOpen={(id) => open(id)} />
             ) : starting && projects && settings ? (
               <NewSession projects={projects} projectId={starting.project} claude={claude} options={settings.chat} models={settings.chatModels} onOptions={(chat) => remember({ chat })} onCheckClaude={() => void check(true)} onStarted={(id) => open(id)} />
@@ -150,19 +165,26 @@ export function App() {
             ) : project ? (
               <ProjectView key={project.id} project={project} tab={projectTab} onTab={setProjectTab} claude={claude} onCheckClaude={() => void check(true)} onNew={() => setStarting({ project: project.id })} onOpen={open} />
             ) : (
-              <Home projects={projects} error={error} sync={sync} syncing={syncing} onSync={() => void syncAll()} onOpen={open} onAddRoot={() => void addRoot()} />
-            )}
+              <Home projects={shown} filter={app} error={error} sync={sync} syncing={syncing} onSync={() => void syncAll()} onOpen={open} onAddRoot={() => void addRoot()} />
+            )}</Suspense>
           </ErrorBoundary>
         </SidebarInset>
       </SidebarProvider>
-      <SearchPalette open={searching} projects={projects} onOpenChange={setSearching} onOpen={open} />
-      <SettingsDialog open={configuring} onOpenChange={setConfiguring} settings={settings} onUpdate={(patch) => void update(patch)} onAddRoot={() => void addRoot()} sync={sync} claude={claude} onCheckClaude={() => void check(true)} />
+      <Suspense>{searched && <SearchPalette open={searching} projects={projects} onOpenChange={setSearching} onOpen={open} />}</Suspense>
+      <Suspense>{configured && <SettingsDialog open={configuring} onOpenChange={setConfiguring} settings={settings} onUpdate={(patch) => void update(patch)} onAddRoot={() => void addRoot()} sync={sync} claude={claude} onCheckClaude={() => void check(true)} />}</Suspense>
       <DeleteDialog target={deleting} onClose={() => setDeleting(null)} onDelete={(target) => void remove(target)} />
       <RenameDialog target={renaming} onClose={() => setRenaming(null)} onRename={(target, name) => void rename(target, name)} />
       <Toaster />
       {Dials && <Suspense><Dials /></Suspense>}
     </TooltipProvider>
   )
+}
+
+/** True from the first time something is opened, so it can still close the way it always has. */
+function useOpened(open: boolean): boolean {
+  const [opened, setOpened] = useState(open)
+  if (open && !opened) setOpened(true)
+  return opened || open
 }
 
 /** Where the sidebar ends, while it is open beside the page. */

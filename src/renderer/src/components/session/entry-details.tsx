@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { BanIcon, CheckIcon, ChevronRightIcon, CircleDashedIcon, XIcon } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -6,6 +6,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Hint } from '@/components/hint'
 import { Markdown } from '@/components/markdown'
 import { DiffView } from '@/components/session/diff-view'
+import { useKept } from '@/hooks/use-kept'
 import { useEntryDetail } from '@/hooks/use-data'
 import { count, duration, groupFiles, groupRoutine, middleTruncate, shortCommand, splitPath, type FileGroup } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -23,7 +24,7 @@ const notChosen = (d: Decision) => (d.options ?? []).map((o) => o.split(': ')[0]
 
 export function EntryDetails({ entry, onRequest, promptShown = false }: { entry: EntrySummary; onRequest: (seq: number) => void; /** The whole of `entry.prompt` is already on screen. */ promptShown?: boolean }) {
   const detail = useEntryDetail(entry.sessionId, entry.id, `${entry.endTs}:${entry.fileCount}:${entry.commandCount}:${entry.status}`)
-  const [full, setFull] = useState(false)
+  const [full, setFull] = useKept('full')
   if (detail === 'error') return <p className="py-3 text-sm text-destructive">The details of this request could not be loaded.</p>
   if (!detail)
     return (
@@ -155,6 +156,7 @@ const EVIDENCE_HELP: Record<Evidence, string> = {
 }
 
 function FileRow({ file }: { file: FileGroup }) {
+  const [open, setOpen] = useKept(`file:${file.changes[0]?.id ?? file.path}`)
   const { dir, base } = splitPath(file.displayPath)
   const patches = file.changes.filter((c) => c.patch)
   const row = (
@@ -180,11 +182,11 @@ function FileRow({ file }: { file: FileGroup }) {
   return (
     <li className="border-b last:border-b-0">
       {patches.length ? (
-        <Collapsible>
+        <Collapsible open={open} onOpenChange={setOpen}>
           <CollapsibleTrigger className={cn(style, 'outline-none transition-colors duration-100 hover:bg-muted/60 focus-visible:bg-muted')}>{row}</CollapsibleTrigger>
           <CollapsibleContent className="flex flex-col gap-2 px-2.5 pb-2.5">
             <p className="text-xs text-subtle">{EVIDENCE_HELP[file.evidence]}</p>
-            {patches.map((c) => <DiffView key={c.id} patch={c.patch!} truncated={c.patchTruncated} />)}
+            {patches.map((c) => <DiffView key={c.id} id={c.id} patch={c.patch!} truncated={c.patchTruncated} />)}
           </CollapsibleContent>
         </Collapsible>
       ) : (
@@ -204,12 +206,13 @@ const OUTCOME = {
 
 function CommandRow({ activity, all }: { activity: Activity; all: Activity[] }) {
   const { icon: Icon, label, tone } = OUTCOME[activity.outcome]
+  const [open, setOpen] = useKept(`step:${activity.id}`)
   const shell = activity.tool === 'Bash' || activity.tool === 'PowerShell' || activity.tool === 'You'
   const command = shell ? shortCommand(activity.title) : activity.title
   const fixedBy = all.find((a) => a.id === activity.resolvedBy)
   return (
     <li className="border-b last:border-b-0">
-      <Collapsible>
+      <Collapsible open={open} onOpenChange={setOpen}>
         <CollapsibleTrigger className="group/row flex w-full items-baseline gap-2 px-2.5 py-1.5 text-left outline-none transition-colors duration-100 hover:bg-muted/60 focus-visible:bg-muted">
           <ChevronRightIcon className="size-3.5 shrink-0 translate-y-[3px] self-start text-subtle transition-transform duration-150 ease-out group-data-panel-open/row:rotate-90" />
           <Icon aria-label={label} className={cn('size-3.5 shrink-0 translate-y-[3px] self-start', tone)} />
@@ -252,8 +255,9 @@ function Output({ label, text }: { label: string; text: string }) {
 
 function RoutineSteps({ groups }: { groups: { title: string; count: number }[] }) {
   const total = groups.reduce((n, g) => n + g.count, 0)
+  const [open, setOpen] = useKept('routine')
   return (
-    <Collapsible className="mt-2">
+    <Collapsible open={open} onOpenChange={setOpen} className="mt-2">
       <CollapsibleTrigger className="group/row inline-flex items-center gap-1.5 rounded-sm text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
         <ChevronRightIcon className="size-3.5 transition-transform duration-150 ease-out group-data-panel-open/row:rotate-90" />
         {count(total, 'routine step')}

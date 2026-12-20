@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import type { PlanLimits, UsageRow } from '@shared/usage'
+import { whileVisible } from '@/lib/visible'
+import type { PlanLimits, ProviderLimits, UsageRow } from '@shared/usage'
 
 const api = window.buildlog
 
@@ -37,6 +38,25 @@ export function usePlanLimits(): PlanLimits | null | undefined {
   useEffect(() => {
     void api.getPlanLimits().then((saved) => setLimits((now) => now ?? saved), () => setLimits((now) => now ?? null))
     return api.onPlanLimits(setLimits)
+  }, [])
+  return limits
+}
+
+const LIMITS_EVERY = 5 * 60_000
+
+/** Every agent's limits: the last known ones at once, then newer ones while the window can be seen. */
+export function useProviderLimits(): ProviderLimits {
+  const [limits, setLimits] = useState<ProviderLimits>({})
+  useEffect(() => {
+    // An answer to an event can be newer than what was saved when this was asked, so it wins.
+    const load = () => void api.getProviderLimits().then((saved) => setLimits((now) => ({ ...saved, ...now })), () => {})
+    const off = api.onProviderLimits((next) => setLimits((now) => ({ ...now, ...next })))
+    load()
+    const stop = whileVisible(load, LIMITS_EVERY)
+    return () => {
+      off()
+      stop()
+    }
   }, [])
   return limits
 }

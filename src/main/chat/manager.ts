@@ -52,7 +52,7 @@ export class ChatManager {
   private flushTimer: NodeJS.Timeout | null = null
 
   constructor(
-    private readonly agents: Record<AgentId, Agent>,
+    private readonly agents: Partial<Record<AgentId, Agent>>,
     private readonly emit: (event: ChatEvent) => void,
     private readonly learned: Learned = {},
   ) {}
@@ -89,8 +89,8 @@ export class ChatManager {
   }
 
   /** A new session. Returns its id at once; Claude starts in the background. */
-  create(place: ChatPlace, prompt: string, images: ChatImage[], options: ChatOptions, agent: AgentId = 'claude'): string {
-    const chat = this.add(randomUUID(), place, options, agent, null)
+  create(place: ChatPlace, prompt: string, images: ChatImage[], options: ChatOptions, agent: AgentId = 'claude', sessionId: string = agent === 'chatgpt' ? 'codex:' + randomUUID() : randomUUID()): string {
+    const chat = this.add(sessionId, place, options, agent, null)
     void this.send(chat.sessionId, prompt, images, options)
     return chat.sessionId
   }
@@ -99,7 +99,7 @@ export class ChatManager {
   async send(sessionId: string, prompt: string, images: ChatImage[], options: ChatOptions, place?: ChatPlace, agent: AgentId = 'claude'): Promise<void> {
     const chat = this.chats.get(sessionId) ?? (place ? this.add(sessionId, place, options, agent, null, true) : null)
     if (!chat) throw new Error('That session is not in Buildlog any more.')
-    if (['working', 'waiting'].includes(chat.turns.at(-1)?.status ?? '')) throw new Error('Claude is still working on your last message.')
+    if (['working', 'waiting'].includes(chat.turns.at(-1)?.status ?? '')) throw new Error('The agent is still working on your last message.')
     if (place) chat.place = { ...place, env: place.env }
     chat.options = options
     this.emit({ type: 'chat', chat: this.meta(chat) })
@@ -109,6 +109,7 @@ export class ChatManager {
     this.emit({ type: 'turn', sessionId, turn })
     try {
       const run = await this.ensureRun(chat)
+      if (turn.status !== 'working' || chat.turns.at(-1) !== turn) return
       run.setOptions(options)
       run.send(turn.id, prompt, images)
       chat.saved = true
@@ -172,7 +173,9 @@ export class ChatManager {
     if (chat.run) return Promise.resolve(chat.run)
     if (chat.starting) return chat.starting
     let run: AgentRun | null = null
-    chat.starting = this.agents[chat.agent]
+    const agent = this.agents[chat.agent]
+    if (!agent) throw new Error('This provider is unavailable.')
+    chat.starting = agent
       .start({ cwd: chat.place.cwd, sessionId: chat.sessionId, resume: chat.saved ? chat.sessionId : chat.forkOf, fork: !chat.saved && chat.forkOf !== null, options: chat.options, env: chat.place.env }, (event) => this.onEvent(chat, run, event))
       .then((started) => {
         run = started
@@ -195,7 +198,7 @@ export class ChatManager {
     }
     if (event.type === 'exit') {
       chat.run = null
-      if (['working', 'waiting'].includes(chat.turns.at(-1)?.status ?? '')) this.finish(chat, 'failed', event.error ?? 'Claude Code ended unexpectedly.')
+      if (['working', 'waiting'].includes(chat.turns.at(-1)?.status ?? '')) this.finish(chat, 'failed', event.error ?? 'The agent ended unexpectedly.')
       return
     }
     let turn = chat.turns.at(-1)
@@ -259,6 +262,8 @@ export class ChatManager {
     for (const block of turn.blocks) if (block.type === 'ask' && !block.outcome) this.put(chat, turn, { ...block, outcome: 'withdrawn' })
     for (const block of turn.blocks) if (block.type === 'step' && block.step.status === 'running') this.put(chat, turn, { ...block, step: { ...block.step, status: status === 'done' ? 'done' : 'denied' } })
     chat.hidden.clear()
+    // Only needed while text is still being added.
+    chat.raw.clear()
     this.flush()
     this.setStatus(chat, turn, status)
     if (chat.idle) clearTimeout(chat.idle)

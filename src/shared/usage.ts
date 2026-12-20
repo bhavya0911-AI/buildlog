@@ -1,18 +1,27 @@
-/** Tokens as Claude Code reports them for each reply. */
+import type { AgentId } from './chat'
+
+/** Provider token counts for one reply or aggregate. */
 export interface TokenUse {
-  /** Read for the first time: your message, files, command output. */
+  /** Import-time pricing coverage, retained in usage rows. */
+  costUsd?: number
+  pricedTokens?: number
+  /** Uncached input plus cache creation. */
   read: number
-  /** Written by Claude, thinking included. */
+  /** Output, including reported reasoning. */
   written: number
-  /** Earlier parts of the session, read again from the cache. Cheap, and many, so never added to the others. */
+  /** Cached input, counted once in total throughput. */
   reused: number
 }
 
 export const NO_TOKENS: TokenUse = { read: 0, written: 0, reused: 0 }
-export const addTokens = (a: TokenUse, b: TokenUse): TokenUse => ({ read: a.read + b.read, written: a.written + b.written, reused: a.reused + b.reused })
+export function addTokens(a: TokenUse, b: TokenUse): TokenUse {
+  const sum = { read: a.read + b.read, written: a.written + b.written, reused: a.reused + b.reused }
+  const pricedTokens = (a.pricedTokens ?? 0) + (b.pricedTokens ?? 0)
+  return pricedTokens ? { ...sum, pricedTokens, costUsd: (a.costUsd ?? 0) + (b.costUsd ?? 0) } : sum
+}
 export const sumTokens = (list: (TokenUse | null)[]): TokenUse => list.reduce<TokenUse>((sum, one) => (one ? addTokens(sum, one) : sum), NO_TOKENS)
 /** What counts as used. */
-export const usedTokens = (t: TokenUse): number => t.read + t.written
+export const usedTokens = (t: TokenUse): number => t.read + t.reused + t.written
 
 const whole = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.round(n) : 0)
 
@@ -56,7 +65,16 @@ export interface PlanLimits {
   limits: PlanLimit[]
 }
 
+/** The last known limits of each agent. */
+export type ProviderLimits = Partial<Record<AgentId, PlanLimits>>
+
 const LIMIT_NAMES: Record<string, string> = { five_hour: '5-hour limit', seven_day: 'Weekly limit', seven_day_opus: 'Weekly Opus limit', seven_day_sonnet: 'Weekly Sonnet limit' }
+
+export const limitIn = (id: string, used: number, resets: number | null): PlanLimit => ({ id, name: LIMIT_NAMES[id]!, used: Math.min(1, Math.max(0, used)), resets })
+
+/** A reply can mention only one window. The others still hold. */
+export const mergeLimits = (old: PlanLimits | null | undefined, next: PlanLimits): PlanLimits =>
+  ({ at: next.at, limits: [...next.limits, ...(old?.limits.filter((o) => !next.limits.some((n) => n.id === o.id)) ?? [])] })
 
 /** Reads the plan limits Claude Code passes on with a reply. Limits Buildlog has no name for are left out. */
 export function readLimits(info: unknown, at: number): PlanLimits | null {
@@ -66,7 +84,27 @@ export function readLimits(info: unknown, at: number): PlanLimits | null {
   const limits = Object.keys(LIMIT_NAMES).flatMap((id): PlanLimit[] => {
     const one = windows[id]
     if (typeof one?.utilization !== 'number' || !Number.isFinite(one.utilization)) return []
-    return [{ id, name: LIMIT_NAMES[id]!, used: Math.min(1, Math.max(0, one.utilization)), resets: typeof one.resetsAt === 'number' ? one.resetsAt * 1000 : null }]
+    return [limitIn(id, one.utilization, typeof one.resetsAt === 'number' ? one.resetsAt * 1000 : null)]
   })
   return limits.length ? { at, limits } : null
+}
+
+export interface T3Bucket {
+  day: string
+  provider: string
+  model: string
+  tokens: TokenUse
+  cacheWrite: number
+  thinking: number
+  cost: number | null
+  savings: number | null
+  partial: boolean
+}
+
+export interface T3Summary {
+  since: string
+  until: string
+  zone: string
+  at: number
+  buckets: T3Bucket[]
 }

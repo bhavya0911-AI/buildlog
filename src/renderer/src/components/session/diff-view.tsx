@@ -1,5 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { Button } from '@/components/ui/button'
+import { useKept } from '@/hooks/use-kept'
+import { firstLines } from '@/lib/lines'
 import { cn } from '@/lib/utils'
 
 interface Line {
@@ -27,10 +29,11 @@ function parse(patch: string): Line[] {
 
 const FIRST = 120
 
-export function DiffView({ patch, truncated }: { patch: string; truncated: boolean }) {
-  const lines = useMemo(() => parse(patch), [patch])
-  const [all, setAll] = useState(false)
-  const shown = all ? lines : lines.slice(0, FIRST)
+export function DiffView({ id = '', patch, truncated }: { id?: number | string; patch: string; truncated: boolean }) {
+  const [all, setAll] = useKept(`diff:${id}`)
+  // Only the lines on the page are taken apart.
+  const { head, total } = useMemo(() => firstLines(patch, FIRST), [patch])
+  const shown = useMemo(() => parse(all ? patch : head), [all, patch, head])
   return (
     <div className="overflow-hidden rounded-lg border bg-background">
       <div className="max-h-[28rem] overflow-auto [scrollbar-width:thin]">
@@ -57,11 +60,11 @@ export function DiffView({ patch, truncated }: { patch: string; truncated: boole
           </tbody>
         </table>
       </div>
-      {(lines.length > FIRST || truncated) && (
+      {(total > FIRST || truncated) && (
         <div className="flex items-center gap-3 border-t px-2 py-1 text-xs text-subtle">
-          {lines.length > FIRST && (
+          {total > FIRST && (
             <Button variant="ghost" size="xs" onClick={() => setAll(!all)}>
-              {all ? 'Show less' : `Show all ${lines.length.toLocaleString()} lines`}
+              {all ? 'Show less' : `Show all ${total.toLocaleString()} lines`}
             </Button>
           )}
           {truncated && <span className="px-1">This change was very large, so only the first part was kept.</span>}

@@ -1,9 +1,14 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource/commit-mono/400.css";
 @import "./themes.css";
 
+@font-face {
+  font-family: 'Commit Mono';
+  src: url('@fontsource/commit-mono/files/commit-mono-latin-400-normal.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
 @font-face {
   font-family: 'Allo';
   src: url('./assets/allo/AlloVariableFriendly.woff2') format('woff2');
@@ -209,9 +214,9 @@
 
 /* The window is dragged by its header. Controls inside stay clickable. */
 @utility titlebar {
-  -webkit-app-region: drag;
+  --window-drag: drag;
   & :is(button, a, input, textarea, [role='tab'], [role='button'], [data-no-drag]) {
-    -webkit-app-region: no-drag;
+    --window-drag: no-drag;
   }
 }
 

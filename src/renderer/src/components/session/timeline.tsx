@@ -1,19 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDownToLineIcon, ArrowUpToLineIcon, CalendarIcon, ChevronDownIcon, ChevronUpIcon, ListFilterIcon, SearchIcon, XIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Calendar } from '@/components/ui/calendar'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Hint } from '@/components/hint'
-import { Entry } from '@/components/session/entry'
+import { Entry, type EntrySource } from '@/components/session/entry'
 import { ROW_OFFSET, SessionStrip } from '@/components/session/strip'
+import { Kept } from '@/hooks/use-kept'
+import { useOwnPlace, usePlaced, usePlacedRef, type Place } from '@/hooks/use-place'
+import { useRows } from '@/hooks/use-rows'
 import { LABEL_META } from '@/lib/change-types'
 import { count, dayKey, dayLabel } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { searchTerms } from '@shared/search'
-import { LABELS, type EntrySummary, type Label, type SearchHit } from '@shared/types'
+import { projectEntryId, LABELS, type EntrySummary, type Label, type SearchHit } from '@shared/types'
+
+const Calendar = lazy(() => import('@/components/ui/calendar').then((m) => ({ default: m.Calendar })))
 
 export interface JumpTarget {
   entryId: string
@@ -24,50 +28,60 @@ export interface JumpTarget {
 }
 
 interface TimelineProps {
-  sessionId: string
+  scopeId: string
+  sources?: Map<string, EntrySource>
   entries: EntrySummary[]
   jump: JumpTarget | null
-  onRequest: (seq: number) => void
+  onRequest?: (seq: number) => void
   /** Shown above the strip. */
   summary?: ReactNode
+  /** Given by a page that takes the timeline away and brings it back, so it returns to the same point. */
+  place?: Place
 }
 
-export function Timeline({ sessionId, entries, jump, onRequest, summary }: TimelineProps) {
+export function Timeline({ scopeId, sources, entries, jump, onRequest, summary, place: given }: TimelineProps) {
+  const place = useOwnPlace(given)
   const scroller = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
-  const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
-  const [labels, setLabels] = useState<Label[]>([])
-  const [query, setQuery] = useState('')
-  const [found, setFound] = useState<{ text: string; hits: SearchHit[] } | null>(null)
+  const [open, setOpen] = usePlaced<ReadonlySet<string>>(place, 'open', () => new Set())
+  const [labels, setLabels] = usePlaced<Label[]>(place, 'labels', () => [])
+  const [query, setQuery] = usePlaced(place, 'query', () => '')
+  const [found, setFound] = usePlaced<{ text: string; hits: SearchHit[] } | null>(place, 'found', () => null)
   /** The match the page is on. Every other match is highlighted too. */
-  const [current, setCurrent] = useState<string | null>(null)
+  const [current, setCurrent] = usePlaced<string | null>(place, 'current', () => null)
   /** A request opened from the search across every session, to land on once its matches arrive. */
-  const pending = useRef<string | null>(null)
+  const pending = usePlacedRef<string | null>(place, 'pending', () => null)
   /** The words the current match was picked for, so a live session's new requests do not move it. */
-  const picked = useRef('')
-  const [activeId, setActiveId] = useState<string | null>(entries.at(-1)?.id ?? null)
+  const picked = usePlacedRef(place, 'picked', () => '')
+  const [activeId, setActiveId] = usePlaced<string | null>(place, 'active', () => entries.at(-1)?.id ?? null)
   const [focusedId, setFocusedId] = useState<string | null>(null)
   const [calendar, setCalendar] = useState(false)
-  const seen = useRef(new Set(entries.map((e) => e.id)))
-  const [unseen, setUnseen] = useState(0)
+  const seen = usePlacedRef(place, 'seen', () => new Set(entries.map((e) => e.id)))
+  const [unseen, setUnseen] = usePlaced(place, 'unseen', () => 0)
 
   const text = query.trim()
   const terms = useMemo(() => searchTerms(text), [text])
   const finding = terms.join('').length >= 2
   // Searching again when entries change keeps results right while a session is live.
-  const revision = entries.length ? `${entries.length}:${entries.at(-1)!.endTs}` : ''
+  const project = !!sources
+  const searchLabel = project ? 'Find in this project' : 'Find in this session'
+  const revision = project ? entries : entries.length ? `${entries.length}:${entries.at(-1)!.endTs}` : ''
   useEffect(() => {
     if (!finding) {
       setFound(null)
       return
     }
     let stopped = false
-    const timer = setTimeout(() => void window.buildlog.searchSession(sessionId, text).then((hits) => !stopped && setFound({ text, hits })), 60)
+    const timer = setTimeout(async () => {
+      const hits = project ? await window.buildlog.searchProject(scopeId, text) : await window.buildlog.searchSession(scopeId, text)
+      if (!stopped) setFound({ text, hits: project ? hits.map((hit) => ({ ...hit, entryId: projectEntryId(hit.sessionId, hit.entryId) })) : hits })
+    }, 60)
     return () => {
       stopped = true
       clearTimeout(timer)
     }
-  }, [sessionId, text, finding, revision])
+  }, [scopeId, project, text, finding, revision])
 
   const counts = useMemo(() => {
     const map = new Map<Label, number>()
@@ -78,7 +92,12 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
   const filtering = labels.length > 0
   const shown = useMemo(() => (filtering ? entries.filter((e) => e.counted && labels.includes(e.label)) : entries), [entries, filtering, labels])
   const shownIds = useMemo(() => new Set(shown.map((e) => e.id)), [shown])
-  const hits = useMemo(() => (finding && found ? found.hits.filter((h) => shownIds.has(h.entryId)) : []), [finding, found, shownIds])
+  const hits = useMemo(() => {
+    if (!finding || !found) return []
+    const matches = found.hits.filter((h) => shownIds.has(h.entryId))
+    if (sources) matches.sort((a, b) => sources.get(b.entryId)!.entry.seq - sources.get(a.entryId)!.entry.seq)
+    return matches
+  }, [finding, found, shownIds, sources])
   const finds = useMemo(() => new Map(hits.map((h) => [h.entryId, h])), [hits])
   const at = current ? hits.findIndex((h) => h.entryId === current) : -1
   const settled = finding && found?.text === text
@@ -102,15 +121,21 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
     }
     return groups
   }, [shown])
+  const groups = useMemo(() => days.map((day) => ({ key: day.key, ids: day.entries.map((e) => e.id) })), [days])
+  // An open request holds what was opened inside it, and a focused one is still drawing attention to itself.
+  const keep = useMemo(() => (focusedId ? new Set(open).add(focusedId) : open), [open, focusedId])
+  const { pieces, bring, remember } = useRows({ scroller, list, groups, guess: 112, keep, memory: place.rows })
 
   const node = (id: string) => scroller.current?.querySelector<HTMLElement>(`[data-entry="${CSS.escape(id)}"]`) ?? null
 
   /** Rows off screen only have an estimated height, so settle the position once they are laid out. */
   const scrollTo = useCallback((id: string) => {
     const place = () => {
-      const target = node(id)
+      const target = bring(id, ROW_OFFSET)
       const box = scroller.current
-      if (target && box) box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top - ROW_OFFSET
+      if (!target || !box) return
+      box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top - ROW_OFFSET
+      remember()
     }
     place()
     requestAnimationFrame(() => {
@@ -118,7 +143,7 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
       requestAnimationFrame(place)
     })
     setActiveId(id)
-  }, [])
+  }, [bring, remember])
 
   const clear = useCallback(() => {
     setLabels([])
@@ -156,7 +181,7 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
     else setCurrent(null)
   }, [found, text, hits, goToMatch])
 
-  const handled = useRef(0)
+  const handled = usePlacedRef(place, 'handled', () => 0)
   useEffect(() => {
     if (!jump || handled.current === jump.nonce || !entries.some((e) => e.id === jump.entryId)) return
     handled.current = jump.nonce
@@ -186,10 +211,11 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
     const place = () => {
       const to = scrub.current
       const box = scroller.current
-      const target = to && node(to.id)
+      const target = to && bring(to.id, ROW_OFFSET)
       if (!target || !box) return
       const { top, height } = target.getBoundingClientRect()
       box.scrollTop += top - box.getBoundingClientRect().top - ROW_OFFSET + height * to.part
+      remember()
     }
     requestAnimationFrame(() => {
       place()
@@ -199,7 +225,7 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
         scrub.current = null
       })
     })
-  }, [])
+  }, [bring, remember])
 
   const toggle = useCallback((id: string) => {
     setFocusedId(null)
@@ -226,6 +252,12 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
     setActiveId(rows[low]?.dataset.entry ?? null)
     if (box.scrollTop < 80) setUnseen(0)
   }, [])
+  // A long scroll reaches rows that are only drawn a moment later.
+  const follow = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    onScroll()
+    follow.current?.()
+  }, [pieces, onScroll])
 
   useEffect(() => {
     const fresh = entries.filter((e) => !seen.current.has(e.id))
@@ -276,15 +308,15 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
       <div className="relative z-20 shrink-0 overflow-hidden border-b">
         <div className="flex w-full flex-col gap-2 pt-3 pr-4 pb-2.5 pl-5 md:pl-8">
           {summary}
-          {entries.length > 2 && <SessionStrip entries={entries} matching={matching} activeId={activeId} scroller={scroller} onJump={jumpTo} onScrub={scrubTo} />}
+          {entries.length > 2 && <SessionStrip entries={entries} matching={matching} activeId={activeId} scroller={scroller} follower={follow} onJump={jumpTo} onScrub={scrubTo} />}
           <div className="flex items-center gap-2">
             <InputGroup className={cn('h-7 shrink-0', finding ? 'w-72' : 'w-44 xl:w-52')}>
               <InputGroupAddon><SearchIcon /></InputGroupAddon>
               <InputGroupInput
                 ref={search}
                 value={query}
-                aria-label="Find in this session"
-                placeholder="Find in this session"
+                aria-label={searchLabel}
+                placeholder={searchLabel}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -334,7 +366,7 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
                 <Popover open={calendar} onOpenChange={setCalendar}>
                   <PopoverTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Go to a date" className="text-muted-foreground" />}><CalendarIcon /></PopoverTrigger>
                   <PopoverContent align="end" className="w-auto p-0">
-                    <Calendar
+                    <Suspense fallback={<div className="h-72 w-64" />}><Calendar
                       mode="single"
                       selected={today}
                       defaultMonth={today}
@@ -346,7 +378,7 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
                         if (id) jumpTo(id)
                         setCalendar(false)
                       }}
-                    />
+                    /></Suspense>
                   </PopoverContent>
                 </Popover>
               )}
@@ -358,7 +390,7 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
       </div>
 
       <div className="relative min-h-0 flex-1">
-        <div ref={scroller} onScroll={onScroll} className="scroll-area h-full [overflow-anchor:auto]">
+        <div ref={scroller} onScroll={onScroll} className="scroll-area h-full [overflow-anchor:none]">
           <div className="w-full max-w-5xl has-[>[data-slot=empty]]:max-w-none px-5 pb-24 md:px-8">
             {filtering && shown.length > 0 && (
               <p className="flex items-center gap-2 pt-3 text-sm text-muted-foreground">
@@ -366,7 +398,7 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
                 <Button variant="link" size="xs" className="px-0 text-link" onClick={clear}>Clear filters</Button>
               </p>
             )}
-            {shown.length === 0 ? (
+            {shown.length === 0 && (
               <Empty className="min-h-80">
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><ListFilterIcon /></EmptyMedia>
@@ -375,29 +407,42 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
                 </EmptyHeader>
                 <EmptyContent><Button variant="outline" size="sm" onClick={clear}>Clear filters</Button></EmptyContent>
               </Empty>
-            ) : (
-              days.map((day, dayIndex) => (
-                <section key={day.key} aria-label={day.label}>
-                  <h2 className="sticky top-0 z-10 -mx-2 bg-background px-2 pt-4 pb-2 text-sm font-semibold">{day.label}</h2>
-                  {day.entries.map((entry, i) => (
-                    <Entry
-                      key={entry.id}
-                      entry={entry}
-                      open={open.has(entry.id)}
-                      focused={focusedId === entry.id}
-                      arrived={!seen.current.has(entry.id)}
-                      first={i === 0}
-                      last={dayIndex === days.length - 1 && i === day.entries.length - 1}
-                      onToggle={toggle}
-                      onRequest={onRequest}
-                      find={finds.get(entry.id)}
-                      terms={finds.has(entry.id) ? terms : undefined}
-                      current={current === entry.id && finds.has(entry.id)}
-                    />
-                  ))}
-                </section>
-              ))
             )}
+            <Kept value={place.kept}>
+              <div ref={list}>
+                {pieces.map((piece) => {
+                  if ('gap' in piece) return <div key={piece.key} aria-hidden style={{ height: piece.gap }} />
+                  const day = days[piece.group]!
+                  return (
+                    <section key={day.key} aria-label={day.label}>
+                      <h2 data-heading className="sticky top-0 z-10 -mx-2 bg-background px-2 pt-4 pb-2 text-sm font-semibold">{day.label}</h2>
+                      {piece.parts.map((part, at) => {
+                        if ('gap' in part) return <div key={`gap:${at}`} aria-hidden style={{ height: part.gap }} />
+                        const entry = day.entries[part.row]!
+                        return (
+                          <div key={entry.id} data-placed={entry.id}>
+                            <Entry
+                              entry={entry}
+                              source={sources?.get(entry.id)}
+                              open={open.has(entry.id)}
+                              focused={focusedId === entry.id}
+                              arrived={!seen.current.has(entry.id)}
+                              first={part.row === 0}
+                              last={piece.group === days.length - 1 && part.row === day.entries.length - 1}
+                              onToggle={toggle}
+                              onRequest={onRequest}
+                              find={finds.get(entry.id)}
+                              terms={finds.has(entry.id) ? terms : undefined}
+                              current={current === entry.id && finds.has(entry.id)}
+                            />
+                          </div>
+                        )
+                      })}
+                    </section>
+                  )
+                })}
+              </div>
+            </Kept>
           </div>
         </div>
         {unseen > 0 && (

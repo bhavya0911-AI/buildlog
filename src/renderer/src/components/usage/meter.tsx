@@ -15,7 +15,7 @@ export function Meter({ value, high = value >= HIGH, label }: { value: number; h
   )
 }
 
-function resetText(ts: number): string {
+export function resetText(ts: number): string {
   const left = Math.ceil((ts - Date.now()) / 60_000) * 60_000
   if (left < 12 * 3_600_000) return `Resets in ${duration(left)}, at ${time(ts)}`
   return dayKey(ts) === dayKey(Date.now() + 86_400_000) ? `Resets tomorrow at ${time(ts)}` : `Resets ${weekday(ts)} at ${time(ts)}`
@@ -28,7 +28,7 @@ function Limit({ limit }: { limit: PlanLimit }) {
     <div className="flex min-w-0 flex-col gap-1.5">
       <div className="flex items-baseline justify-between gap-3"><span>{limit.name}</span><span className="text-muted-foreground tabular-nums">{over ? 'Has reset' : `${percent(limit.used)} used`}</span></div>
       <Meter value={over ? 0 : limit.used} label={limit.name} />
-      {limit.resets !== null && <span className="text-xs text-subtle">{over ? 'Updates when Claude next replies here' : resetText(limit.resets)}</span>}
+      {limit.resets !== null && <span className="text-xs text-subtle">{over ? 'Not checked again yet' : resetText(limit.resets)}</span>}
     </div>
   )
 }
@@ -38,7 +38,7 @@ export function PlanLimitsSection({ className }: { className?: string }) {
   return (
     <section className={cn('flex flex-col gap-3', className)}>
       <div className="flex items-baseline justify-between gap-3"><h2 className="font-medium">Plan limits</h2>{limits && <span className="text-xs text-subtle">Updated {ago(limits.at)}</span>}</div>
-      {limits === null && <p className="text-muted-foreground">Shown after Claude replies in a Buildlog chat.</p>}
+      {limits === null && <p className="text-muted-foreground">Shown once Claude Code is signed in.</p>}
       {limits?.limits.map((limit) => <Limit key={limit.id} limit={limit} />)}
     </section>
   )

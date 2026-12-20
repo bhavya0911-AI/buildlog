@@ -1,11 +1,12 @@
 import type { Activity, ActivityKind, Decision, EntryKind, FileChange, Outcome } from '@shared/types'
+import { priceReply, accumulate } from '../pricing'
 import { NO_TOKENS, readTokens, type TokenUse } from '@shared/usage'
 import { classifyCommand, commandKey, describeResult, hasLastingEffect, inferFileOps, isRoutine, isTemporaryPath } from './commands'
 import { fromContents, fromHunks, fromNewFile, fromReplacement, type Hunk, type PatchInfo } from './patch'
 import { extractPrompt } from './text'
 
 /** Raise this when parsing improves: stored sessions are re-read from their transcripts. */
-export const PARSER_VERSION = 8
+export const PARSER_VERSION = 9
 
 type Json = Record<string, any>
 
@@ -79,7 +80,7 @@ export interface ParserState {
   /** Files already seen this session, so overwriting one is not reported as creating it. */
   known: string[]
   /** The latest replies whose tokens were counted. One reply is saved as several records, each with the same count. */
-  replies: { id: string; entryId: string; tokens: TokenUse }[]
+  replies: { id: string; entryId: string; tokens: TokenUse; writes: number; hour: number; model: string }[]
 }
 
 export interface ParserOptions {
@@ -366,13 +367,16 @@ export class TranscriptParser {
     const owner = seen ? this.state.open[seen.entryId] : entry
     const before = seen?.tokens ?? NO_TOKENS
     // Should a later record say more, only the difference is added.
-    const now: TokenUse = { read: Math.max(before.read, tokens.read), written: Math.max(before.written, tokens.written), reused: Math.max(before.reused, tokens.reused) }
+    const writes = Math.max(seen?.writes ?? 0, Number(usage.cache_creation_input_tokens) || 0)
+    const hour = Math.min(writes, Math.max(seen?.hour ?? 0, Number(usage.cache_creation?.ephemeral_1h_input_tokens) || 0))
+    const name = typeof model === 'string' ? model : seen?.model ?? ''
+    const now = priceReply({ read: Math.max(before.read, tokens.read), written: Math.max(before.written, tokens.written), reused: Math.max(before.reused, tokens.reused) }, name, writes, hour)
     if (owner) {
-      this.touch(owner).tokens = { read: owner.tokens.read + now.read - before.read, written: owner.tokens.written + now.written - before.written, reused: owner.tokens.reused + now.reused - before.reused }
+      this.touch(owner).tokens = accumulate(owner.tokens, now, before)
     }
-    if (seen) seen.tokens = now
+    if (seen) Object.assign(seen, { tokens: now, writes, hour, model: name })
     else {
-      replies.push({ id, entryId: entry.id, tokens: now })
+      replies.push({ id, entryId: entry.id, tokens: now, writes, hour, model: name })
       if (replies.length > MAX_REPLIES) replies.shift()
     }
     const used = tokens.read + tokens.reused + tokens.written

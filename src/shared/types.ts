@@ -1,5 +1,5 @@
 import type { PlanDoc } from './plan'
-import type { ContextUse, PlanLimits, TokenUse, UsageRow } from './usage'
+import type { ContextUse, PlanLimits, ProviderLimits, TokenUse, UsageRow, T3Summary } from './usage'
 import type { ChatAnswer, ChatEvent, ChatImage, ChatModel, ChatOptions, ChatSnapshot, Elsewhere } from './chat'
 
 /**
@@ -139,6 +139,13 @@ export interface EntrySummary {
   unresolvedErrorCount: number
 }
 
+export interface ProjectEntry extends EntrySummary {
+  sourceId: string
+  sourceSeq: number
+}
+
+export const projectEntryId = (session: string, entry: string) => JSON.stringify([session, entry])
+
 export const CHANGE_KINDS = ['new', 'design', 'fixed', 'removed'] as const
 export type ChangeKind = (typeof CHANGE_KINDS)[number]
 
@@ -176,9 +183,9 @@ export const NO_PROJECT = 'No project folder'
 
 export type SyncState = 'live' | 'synced' | 'syncing' | 'archived' | 'error'
 
-/** Coding agents whose sessions Buildlog shows. Only Claude can be chatted with. */
-export type SessionApp = 'claude' | 'antigravity'
-export const APP_NAMES: Record<SessionApp, string> = { claude: 'Claude Code', antigravity: 'Antigravity' }
+/** Coding agents whose sessions Buildlog shows. */
+export type SessionApp = 'claude' | 'antigravity' | 'chatgpt'
+export const APP_NAMES: Record<SessionApp, string> = { claude: 'Claude Code', antigravity: 'Antigravity', chatgpt: 'ChatGPT' }
 
 export interface SessionSummary {
   id: string
@@ -514,6 +521,9 @@ export type StoryExport = { doc: StoryDocKind | 'all'; format: 'markdown' | 'jso
 /** The whole surface the UI can reach. Nothing else crosses the bridge. */
 export interface BuildlogApi {
   platform: string
+  /** How this window was set up last time, such as panel widths. */
+  prefs: Record<string, string>
+  savePrefs(prefs: Record<string, string>): Promise<void>
   listProjects(): Promise<ProjectSummary[]>
   /** Keeps projects, or the sessions of one project, in this order. No ids means latest first again. */
   arrange(projectId: string | null, ids: string[]): Promise<void>
@@ -526,9 +536,12 @@ export interface BuildlogApi {
   listEntries(sessionId: string): Promise<EntrySummary[]>
   getEntry(sessionId: string, entryId: string): Promise<EntryDetail | null>
   /** The tokens of every request, each counted once. */
+  getT3Usage(): Promise<T3Summary | null>
   getUsage(): Promise<UsageRow[]>
-  /** Your plan's limits, as Claude Code last passed them on in a chat. */
+  /** Your Claude plan's limits, as Claude Code last passed them on. */
   getPlanLimits(): Promise<PlanLimits | null>
+  /** Every agent's limits as last known. Newer ones follow through `onProviderLimits`. */
+  getProviderLimits(): Promise<ProviderLimits>
   search(query: string): Promise<SessionMatch[]>
   /** Every matching request in the session, newest first. */
   searchSession(sessionId: string, query: string): Promise<SearchHit[]>
@@ -549,6 +562,8 @@ export interface BuildlogApi {
   clearQuestions(sessionId: string): Promise<void>
   cancelAi(jobId: string): Promise<void>
   exportSession(sessionId: string, format: 'markdown' | 'json'): Promise<string | null>
+  projectTimeline(projectId: string): Promise<ProjectEntry[]>
+  searchProject(projectId: string, query: string): Promise<SearchHit[]>
   getWhatsNew(projectId: string): Promise<Change[]>
   getPlan(projectId: string): Promise<PlanDoc | null>
   savePlan(projectId: string, doc: PlanDoc): Promise<void>
@@ -570,7 +585,8 @@ export interface BuildlogApi {
   /** Every chat this app run has had, with what Claude has said so far. */
   listChats(): Promise<ChatSnapshot[]>
   /** Starts Claude in a project folder. Returns the new session's id. */
-  startChat(projectPath: string, prompt: string, images: ChatImage[], options: ChatOptions): Promise<string>
+  providerModels(agent: SessionApp): Promise<ChatModel[]>
+  startChat(projectPath: string, prompt: string, images: ChatImage[], options: ChatOptions, agent?: SessionApp): Promise<string>
   sendChat(sessionId: string, prompt: string, images: ChatImage[], options: ChatOptions): Promise<void>
   answerChat(sessionId: string, blockId: string, answer: ChatAnswer): Promise<void>
   stopChat(sessionId: string): Promise<void>
@@ -581,6 +597,8 @@ export interface BuildlogApi {
   chooseFolder(): Promise<string | null>
   onChatEvent(listener: (event: ChatEvent) => void): () => void
   onPlanLimits(listener: (limits: PlanLimits) => void): () => void
+  /** Only the agents that have something new. */
+  onProviderLimits(listener: (limits: ProviderLimits) => void): () => void
   onChanged(listener: (sessionIds: string[]) => void): () => void
   onSyncStatus(listener: (status: SyncStatus) => void): () => void
   onAiEvent(listener: (event: AiEvent) => void): () => void

@@ -1,4 +1,4 @@
-import { Activity, useCallback, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useState } from 'react'
 import { BracesIcon, CalendarIcon, ClockIcon, DownloadIcon, FileTextIcon, FolderOpenIcon, GitForkIcon, MessageSquareIcon, MoreHorizontalIcon, PanelRightIcon, RefreshCwIcon } from 'lucide-react'
 import { AppLogo } from '@/components/app-logo'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
@@ -11,14 +11,12 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
 import { Hint } from '@/components/hint'
 import { Message } from '@/components/home'
-import { PlanPanel } from '@/components/project/plan-panel'
-import { AskPanel } from '@/components/session/ask-panel'
 import { ChatPanel } from '@/components/chat/chat-panel'
-import { DocPanel } from '@/components/session/doc-panel'
 import { Timeline, type JumpTarget } from '@/components/session/timeline'
 import { Summary } from '@/components/session/summary'
 import { SyncBadge } from '@/components/sync-badge'
 import { Fact, Facts, TitleBar, TitleBarRow } from '@/components/title-bar'
+import { newPlace } from '@/hooks/use-place'
 import { useAiJob } from '@/hooks/use-ai-job'
 import { useEntries } from '@/hooks/use-data'
 import { count, fullDate, range } from '@/lib/format'
@@ -26,6 +24,10 @@ import { roughTime, sessionFacts } from '@/lib/session-facts'
 import { cn } from '@/lib/utils'
 import type { ChatOptions } from '@shared/chat'
 import { isPanelTheme, NO_PROJECT, type AiEstimate, type ClaudeStatus, type SessionSummary, type Settings, APP_NAMES } from '@shared/types'
+
+const PlanPanel = lazy(() => import('@/components/project/plan-panel').then((m) => ({ default: m.PlanPanel })))
+const AskPanel = lazy(() => import('@/components/session/ask-panel').then((m) => ({ default: m.AskPanel })))
+const DocPanel = lazy(() => import('@/components/session/doc-panel').then((m) => ({ default: m.DocPanel })))
 
 export type SessionTab = 'chat' | 'timeline' | 'doc' | 'ask' | 'plan'
 
@@ -45,9 +47,10 @@ interface SessionViewProps {
 
 export function SessionView({ session, parentTitle, jump, claude, settings, onCheckClaude, onOpenSession, onOpenProject, startOn, onChatOptions, onUsage }: SessionViewProps) {
   const { entries, error } = useEntries(session.id)
-  // Only Claude Code sessions can be continued here.
-  const canChat = session.agent === 'claude'
+  const canChat = session.agent === 'claude' || session.id.startsWith('codex:') ||
+    (session.agent === 'antigravity' && !session.id.startsWith('t3:') && (!session.sourcePath || session.sourcePath.includes('/antigravity-cli/')))
   const [tab, setTab] = useState<SessionTab>(startOn === 'chat' && !canChat ? 'timeline' : startOn)
+  const [place] = useState(newPlace)
   const [beside, setBeside] = useState(true)
   const [syncing, setSyncing] = useState(false)
   const [inner, setInner] = useState<JumpTarget | null>(null)
@@ -115,7 +118,7 @@ export function SessionView({ session, parentTitle, jump, claude, settings, onCh
                   <GitForkIcon className="size-3" />Forked
                 </button>
               )}
-              {!canChat && <span className="inline-flex items-center gap-1.5" title="Made in Antigravity. Buildlog only reads it, so there is no chat."><AppLogo app={session.agent} className="size-3" />{APP_NAMES[session.agent]}</span>}
+              {!canChat && <span className="inline-flex items-center gap-1.5" title={session.id.startsWith('t3:') ? 'Imported from T3 Code. Continue this conversation there.' : 'Read-only conversation'}><AppLogo app={session.agent} className="size-3" />{APP_NAMES[session.agent]}</span>}
               <SyncBadge session={session} className="text-sm" />
               <Separator orientation="vertical" className="h-3.5 bg-border data-vertical:self-center" />
             </div>
@@ -133,7 +136,7 @@ export function SessionView({ session, parentTitle, jump, claude, settings, onCh
                 </DropdownMenuGroup>
                 <DropdownMenuSeparator />
                 <DropdownMenuGroup>
-                  <DropdownMenuItem disabled={session.syncState === 'archived'} onClick={() => void window.buildlog.revealTranscript(session.id)}><FolderOpenIcon />Show original transcript</DropdownMenuItem>
+                  <DropdownMenuItem disabled={session.syncState === 'archived'} onClick={() => void window.buildlog.revealTranscript(session.id)}><FolderOpenIcon />{session.id.startsWith('codex:') ? 'Show project folder' : session.sourcePath.endsWith('statev2.sqlite') ? 'Show T3 Code database' : 'Show original transcript'}</DropdownMenuItem>
                 </DropdownMenuGroup>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -168,14 +171,14 @@ export function SessionView({ session, parentTitle, jump, claude, settings, onCh
         </div>
       </TitleBarRow>
 
-      {/* Hidden, not removed, so coming back finds the same place, filters and open requests. */}
-      <Activity mode={tab === 'timeline' ? 'visible' : 'hidden'}>
-        {error && !entries ? <Message title="This session could not be opened" text={error} /> : !entries ? <TimelineSkeleton /> : entries.length === 0 ? <Message title="Nothing recorded yet" text="Requests will appear here as soon as you send one." /> : <Timeline sessionId={session.id} entries={entries} jump={target} onRequest={openRequest} summary={panels && <Summary theme={panels} entries={entries} fileCount={session.fileCount} onRequest={openRequest} />} />}
-      </Activity>
+      <Suspense>
+      {/* `place` outlives the timeline, so coming back finds the same point, filters and open requests. */}
+      {tab === 'timeline' && (error && !entries ? <Message title="This session could not be opened" text={error} /> : !entries ? <TimelineSkeleton /> : entries.length === 0 ? <Message title="Nothing recorded yet" text="Requests will appear here as soon as you send one." /> : <Timeline place={place} scopeId={session.id} entries={entries} jump={target} onRequest={openRequest} summary={panels && <Summary theme={panels} entries={entries} fileCount={session.fileCount} onRequest={openRequest} />} />)}
       {tab === 'chat' && settings && (entries ? <ChatPanel session={session} entries={entries} beside={beside} claude={claude} options={settings.chat} models={settings.chatModels} onOptions={onChatOptions} onCheckClaude={onCheckClaude} onTimeline={() => setTab('timeline')} onUsage={onUsage} /> : error ? <Message title="This session could not be opened" text={error} /> : <TimelineSkeleton />)}
       {tab === 'doc' && <DocPanel session={session} entryCount={entries?.length ?? 0} claude={claude} job={docJob.state} onGenerate={() => void generate()} onCancel={docJob.cancel} onCheckClaude={onCheckClaude} onRequest={openRequest} />}
       {tab === 'ask' && <AskPanel session={session} claude={claude} job={askJob} onCheckClaude={onCheckClaude} onRequest={openRequest} />}
       {tab === 'plan' && <PlanPanel project={{ id: session.projectId, name: session.projectName }} />}
+      </Suspense>
 
       <AlertDialog open={confirm !== null} onOpenChange={(next) => !next && setConfirm(null)}>
         <AlertDialogContent>

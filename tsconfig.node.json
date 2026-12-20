@@ -9,8 +9,8 @@
     "noFallthroughCasesInSwitch": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["node", "electron-vite/node"],
+    "types": ["node", "vite/client"],
     "paths": { "@shared/*": ["./src/shared/*"] }
   },
-  "include": ["src/main", "src/preload", "src/shared", "tests", "electron.vite.config.ts", "vite.config.ts"]
+  "include": ["src/main", "src/runtime", "src/shared", "tests", "vite.config.ts", "vite.renderer.ts"]
 }

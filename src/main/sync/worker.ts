@@ -1,25 +1,34 @@
-import { parentPort, workerData } from 'node:worker_threads'
 import { Store } from '../db'
 import { SyncEngine, type EngineOptions } from './engine'
 
-export type WorkerRequest = { type: 'scan'; force?: string[]; id: number } | { type: 'configure'; options: Partial<EngineOptions> } | { type: 'stop' }
+export type WorkerRequest =
+  | { type: 'start'; database: string; options: Partial<EngineOptions> }
+  | { type: 'scan'; force?: string[]; id: number }
+  | { type: 'configure'; options: Partial<EngineOptions> }
+  | { type: 'stop' }
 
-const port = parentPort!
-const store = new Store(workerData.database as string)
-const engine = new SyncEngine(store, {
-  ...(workerData.options as EngineOptions),
-  onStatus: (status) => port.postMessage({ type: 'status', status }),
-  onChanged: (sessionIds) => port.postMessage({ type: 'changed', sessionIds }),
-})
+// This file runs in an engine of its own, so reading a long transcript never holds up the window.
+const scope = globalThis as unknown as { __host: { post(message: string): void }; __message: (message: string) => void }
+const tell = (message: unknown) => scope.__host.post(JSON.stringify(message))
+const failed = (error: unknown) => tell({ type: 'failed', message: error instanceof Error ? error.message : String(error) })
 
-port.on('message', (message: WorkerRequest) => {
-  if (message.type === 'scan') void engine.scan(message.force).then(() => port.postMessage({ type: 'scanned', id: message.id }))
-  else if (message.type === 'configure') void engine.configure(message.options)
+let store: Store
+let engine: SyncEngine
+
+scope.__message = (text) => {
+  const message = JSON.parse(text) as WorkerRequest
+  if (message.type === 'start') {
+    store = new Store(message.database)
+    engine = new SyncEngine(store, {
+      ...message.options,
+      onStatus: (status) => tell({ type: 'status', status }),
+      onChanged: (sessionIds) => tell({ type: 'changed', sessionIds }),
+    })
+    engine.start().catch(failed)
+  } else if (message.type === 'scan') engine.scan(message.force).then(() => tell({ type: 'scanned', id: message.id }), failed)
+  else if (message.type === 'configure') engine.configure(message.options).catch(failed)
   else {
     engine.stop()
     store.close()
-    port.close()
   }
-})
-
-void engine.start()
+}

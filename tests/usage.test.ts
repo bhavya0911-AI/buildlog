@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Store } from '../src/main/db'
 import { SyncEngine } from '../src/main/sync/engine'
 import { percent, tokenCount } from '../src/renderer/src/lib/format'
-import { axisStep, lastDays, perDay, perSession } from '../src/renderer/src/lib/usage'
+import { priceReply } from '../src/main/pricing'
+import { estimatedCost, axisStep, lastDays, perDay, perSession, providerDays } from '../src/renderer/src/lib/usage'
 import { readLimits, windowFor } from '../src/shared/usage'
 import { append, FakeTranscript, tempDir } from './transcript'
 
@@ -152,13 +153,62 @@ describe('the Usage page', () => {
     expect(list.map((d) => [d.requests, d.tokens.read])).toEqual([[1, 1], [1, 2], [1, 4]])
   })
 
-  it('lists the session that used the most first', () => {
-    expect(perSession([row('a', 1, 10), row('b', 2, 30), row('a', 3, 10)]).map((s) => [s.sessionId, s.requests, s.tokens.read])).toEqual([['b', 1, 30], ['a', 2, 20]])
+  it('lists sessions by latest request when thread activity is unavailable', () => {
+    expect(perSession([row('a', 1, 10), row('b', 2, 30), row('a', 3, 10)]).map((s) => [s.sessionId, s.requests, s.tokens.read])).toEqual([['a', 2, 20], ['b', 1, 30]])
+  })
+
+  it('separates daily provider totals and treats Codex as ChatGPT', () => {
+    const rows = [row('codex', 1, 10), row('chatgpt', 1, 20), row('antigravity', 2, 5), row('claude', 1, 4)]
+    expect(providerDays(rows, [1, 2], (id) => id).map((s) => s.values)).toEqual([[9, 0], [0, 10], [40, 0]])
+  })
+
+  it('uses the last thread activity by default and can order by price with unknowns last', () => {
+    const rows = [row('unknown', 1, 999), ...[1, 2].map((costUsd) => ({ sessionId: String(costUsd), ts: 2, tokens: { read: 1, written: 0, reused: 0, pricedTokens: 1, costUsd } }))]
+    const activity = (id: string) => id === 'unknown' ? 5 : 4 - Number(id)
+    expect(perSession(rows, activity).map((s) => s.sessionId)).toEqual(['unknown', '1', '2'])
+    expect(perSession(rows, activity, 'cost').map((s) => s.sessionId)).toEqual(['2', '1', 'unknown'])
   })
 
   it('writes numbers the short way', () => {
     expect([0, 950, 9_800, 182_400, 999_499, 999_600, 1_234_567, 12_400_000].map(tokenCount)).toEqual(['0', '950', '9.8k', '182k', '999k', '1M', '1.2M', '12M'])
     expect([0, 0.001, 0.5, 0.999, 1].map(percent)).toEqual(['0%', '1%', '50%', '99%', '100%'])
     for (const most of [0, 900, 41_000, 3_200_000]) expect(axisStep(most) * 2).toBeGreaterThanOrEqual(most)
+  })
+})
+
+describe('session price estimates', () => {
+  it('prices mixed models once per response and distinguishes hour-long cache writes without T3', async () => {
+    const t = new FakeTranscript()
+    t.ask('Add a filter')
+    t.reply('first', { read: 102, cached: 200, written: 30 }, {}, 'claude-sonnet-4-6')
+    for (const record of t.records) {
+      if (record.message?.usage) record.message.usage.cache_creation = { ephemeral_1h_input_tokens: 60, ephemeral_5m_input_tokens: 40 }
+    }
+    t.reply('second', { read: 2, written: 10 }, {}, 'claude-opus-5-5')
+    t.save(root)
+    await engine.scan()
+    const [row] = store.usage()
+    expect(row!.tokens.pricedTokens).toBe(344)
+    expect(row!.tokens.costUsd).toBeCloseTo((2 * 3 + 60 * 6 + 40 * 3.75 + 200 * 0.3 + 30 * 15 + 2 * 4 + 10 * 20) / 1e6, 10)
+    expect(estimatedCost(row!.tokens)).toBe('<$0.01')
+  })
+
+  it('marks the known subtotal when another request uses an unknown model', async () => {
+    const t = new FakeTranscript()
+    t.ask('Write the docs')
+    t.reply('a', { read: 2, written: 1000 })
+    t.ask('Check the docs')
+    t.reply('b', { read: 200 }, {}, 'unknown-model')
+    t.save(root)
+    await engine.scan()
+    const rows = store.usage()
+    expect(estimatedCost(rows[1]!.tokens)).toBe('—')
+    expect(estimatedCost(perSession(rows)[0]!.tokens)).toBe('$0.02*')
+    expect(estimatedCost(perSession(rows.slice(0, 1))[0]!.tokens)).toBe('$0.02')
+  })
+
+  it('applies long-context rates per reply and handles Antigravity model suffixes', () => {
+    expect(priceReply({ read: 100000, reused: 200000, written: 1000 }, 'gpt-6.3-astra').costUsd).toBeCloseTo(1.82)
+    expect(priceReply({ read: 100000, reused: 200000, written: 1000 }, 'gemini-4-hydrogen-high').costUsd).toBeCloseTo(0.1725, 6)
   })
 })

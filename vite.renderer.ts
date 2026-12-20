@@ -1,6 +1,5 @@
 import { resolve } from 'node:path'
-import { defineConfig } from 'electron-vite'
-import type { Plugin } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
@@ -17,32 +16,16 @@ const contentSecurityPolicy = (): Plugin => ({
 
 // DialKit is a design-time aid. It is only bundled by "npm run dev:dial".
 const dials = process.env.BUILDLOG_DIALS === '1' && process.env.NODE_ENV !== 'production'
-const shared = resolve(import.meta.dirname, 'src/shared')
 
 export default defineConfig({
-  main: {
-    resolve: { alias: { '@shared': shared } },
-    build: {
-      rollupOptions: {
-        input: {
-          index: resolve(import.meta.dirname, 'src/main/index.ts'),
-          'sync-worker': resolve(import.meta.dirname, 'src/main/sync/worker.ts'),
-        },
-      },
-    },
-  },
-  preload: {
-    resolve: { alias: { '@shared': shared } },
-    build: {
-      // Sandboxed preload scripts must be a single CommonJS file.
-      rollupOptions: { output: { format: 'cjs', entryFileNames: 'index.cjs' } },
-    },
-  },
-  renderer: {
-    resolve: {
-      alias: { '@': resolve(import.meta.dirname, 'src/renderer/src'), '@shared': shared },
-    },
-    plugins: [react(), tailwindcss(), contentSecurityPolicy()],
-    define: { __DIALKIT__: JSON.stringify(dials) },
+  root: resolve(import.meta.dirname, 'src/renderer'),
+  base: './',
+  resolve: { alias: { '@': resolve(import.meta.dirname, 'src/renderer/src'), '@shared': resolve(import.meta.dirname, 'src/shared') } },
+  plugins: [react(), tailwindcss(), contentSecurityPolicy()],
+  define: { __DIALKIT__: JSON.stringify(dials) },
+  build: {
+    outDir: resolve(import.meta.dirname, 'out/renderer'), emptyOutDir: true, target: 'safari17', modulePreload: { polyfill: false }, reportCompressedSize: false,
+    // One file per lazy view. Inlined images would be kept in memory twice.
+    assetsInlineLimit: 0,
   },
 })
