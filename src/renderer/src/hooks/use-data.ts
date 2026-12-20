@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { baseTheme, type Change, type ClaudeStatus, type EntryDetail, type EntrySummary, type ProjectSummary, type Settings, type SyncStatus } from '@shared/types'
+import { baseTheme, type ClaudeStatus, type EntryDetail, type EntrySummary, type ProjectSummary, type Settings, type SyncStatus } from '@shared/types'
 
 const api = window.buildlog
 
@@ -102,13 +102,18 @@ export function useEntries(sessionId: string) {
 
 /** Keyed by project on the page, so it never has to switch from one to another. */
 export function useWhatsNew(projectId: string) {
-  const [state, setState] = useState<{ changes: Change[] | null; error: string | null }>({ changes: null, error: null })
+  const { data, error } = useProjectData(projectId, api.getWhatsNew)
+  return { changes: data, error }
+}
+
+export function useProjectData<T>(projectId: string, fetchData: (id: string) => Promise<T>) {
+  const [state, setState] = useState<{ data: T | null; error: string | null }>({ data: null, error: null })
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null
     let stopped = false
     const load = () =>
-      api.getWhatsNew(projectId).then(
-        (changes) => !stopped && setState({ changes, error: null }),
+      fetchData(projectId).then(
+        (data) => !stopped && setState({ data, error: null }),
         (e: Error) => !stopped && setState((s) => ({ ...s, error: e.message })),
       )
     void load()
@@ -126,7 +131,7 @@ export function useWhatsNew(projectId: string) {
       clearInterval(slow)
       if (timer) clearTimeout(timer)
     }
-  }, [projectId])
+  }, [projectId, fetchData])
   return state
 }
 

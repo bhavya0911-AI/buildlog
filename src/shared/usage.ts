@@ -1,10 +1,10 @@
-/** Tokens as Claude Code reports them for each reply. */
+/** Provider token counts for one reply or aggregate. */
 export interface TokenUse {
-  /** Read for the first time: your message, files, command output. */
+  /** Uncached input plus cache creation. */
   read: number
-  /** Written by Claude, thinking included. */
+  /** Output, including reported reasoning. */
   written: number
-  /** Earlier parts of the session, read again from the cache. Cheap, and many, so never added to the others. */
+  /** Cached input, counted once in total throughput. */
   reused: number
 }
 
@@ -12,7 +12,7 @@ export const NO_TOKENS: TokenUse = { read: 0, written: 0, reused: 0 }
 export const addTokens = (a: TokenUse, b: TokenUse): TokenUse => ({ read: a.read + b.read, written: a.written + b.written, reused: a.reused + b.reused })
 export const sumTokens = (list: (TokenUse | null)[]): TokenUse => list.reduce<TokenUse>((sum, one) => (one ? addTokens(sum, one) : sum), NO_TOKENS)
 /** What counts as used. */
-export const usedTokens = (t: TokenUse): number => t.read + t.written
+export const usedTokens = (t: TokenUse): number => t.read + t.reused + t.written
 
 const whole = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.round(n) : 0)
 
@@ -69,4 +69,24 @@ export function readLimits(info: unknown, at: number): PlanLimits | null {
     return [{ id, name: LIMIT_NAMES[id]!, used: Math.min(1, Math.max(0, one.utilization)), resets: typeof one.resetsAt === 'number' ? one.resetsAt * 1000 : null }]
   })
   return limits.length ? { at, limits } : null
+}
+
+export interface T3Bucket {
+  day: string
+  provider: string
+  model: string
+  tokens: TokenUse
+  cacheWrite: number
+  thinking: number
+  cost: number | null
+  savings: number | null
+  partial: boolean
+}
+
+export interface T3Summary {
+  since: string
+  until: string
+  zone: string
+  at: number
+  buckets: T3Bucket[]
 }

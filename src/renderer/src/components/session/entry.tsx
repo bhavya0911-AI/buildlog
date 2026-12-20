@@ -1,5 +1,6 @@
 import { memo } from 'react'
-import { ChevronRightIcon, ImageIcon, SquareTerminalIcon, TriangleAlertIcon } from 'lucide-react'
+import { AppLogo } from '@/components/app-logo'
+import { ArrowUpRightIcon, ChevronRightIcon, ImageIcon, SquareTerminalIcon, TriangleAlertIcon } from 'lucide-react'
 import { Spinner } from '@/components/ui/spinner'
 import { Marked } from '@/components/search-palette'
 import { Counts, EntryDetails, KindMark } from '@/components/session/entry-details'
@@ -8,9 +9,16 @@ import { count, duration, fullDate, middleTruncate, requestTitle, splitPath, tim
 import { cn } from '@/lib/utils'
 import { FIELD_LABEL, isMarked, markTerms } from '@shared/search'
 import { usedTokens } from '@shared/usage'
-import type { EntrySummary, SearchHit } from '@shared/types'
+import { APP_NAMES, type EntrySummary, type ProjectEntry, type SearchHit, type SessionSummary } from '@shared/types'
+
+export interface EntrySource {
+  entry: ProjectEntry
+  session?: SessionSummary
+  onOpen: (sessionId: string, entryId: string) => void
+}
 
 interface EntryProps {
+  source?: EntrySource
   entry: EntrySummary
   open: boolean
   focused: boolean
@@ -18,7 +26,7 @@ interface EntryProps {
   first: boolean
   last: boolean
   onToggle: (id: string) => void
-  onRequest: (seq: number) => void
+  onRequest?: (seq: number) => void
   /** Set when this request matches the words being found on the page. */
   find?: SearchHit
   terms?: string[]
@@ -26,7 +34,13 @@ interface EntryProps {
   current?: boolean
 }
 
-export const Entry = memo(function Entry({ entry, open, focused, arrived, first, last, onToggle, onRequest, find, terms, current }: EntryProps) {
+export const Entry = memo(function Entry({ entry, source, open, focused, arrived, first, last, onToggle, onRequest, find, terms, current }: EntryProps) {
+  const original = source ? { ...entry, id: source.entry.sourceId, seq: source.entry.sourceSeq } : entry
+  const follow = async (seq: number) => {
+    if (!source) return onRequest?.(seq)
+    const target = (await window.buildlog.listEntries(entry.sessionId)).find((item) => item.seq === seq)
+    if (target) source.onOpen(entry.sessionId, target.id)
+  }
   // "/compact" and friends changed a setting, not the project. One quiet line is enough.
   if (!entry.counted && entry.kind === 'command')
     return (
@@ -62,6 +76,17 @@ export const Entry = memo(function Entry({ entry, open, focused, arrived, first,
       </Spine>
       <div className="min-w-0 pb-5 pl-1">
         <div data-current-match={current || undefined} className={cn('rounded-lg transition-colors duration-100', current ? 'bg-mark/30 ring-1 ring-mark' : open ? 'bg-transparent' : 'hover:bg-muted/60', (focused || arrived) && 'animate-arrive')}>
+          {source?.session && (
+            <button type="button" className="mx-2 flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-sm pt-2 text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => source.onOpen(entry.sessionId, original.id)} title={`Open ${source.session.title} at request #${original.seq}`}>
+              <AppLogo app={source.session.agent} />
+              <span className="shrink-0 font-medium">{APP_NAMES[source.session.agent]}</span>
+              <span aria-hidden>·</span>
+              <span className="truncate">{source.session.title}</span>
+              <span className="shrink-0 tabular-nums">#{original.seq}</span>
+              <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden />
+            </button>
+          )}
           <button type="button" data-entry-button={entry.id} aria-expanded={open} onClick={() => onToggle(entry.id)} className="group/head block w-full rounded-lg px-2 pt-2 pb-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
             <span className="flex items-start gap-3">
               <h3 dir="auto" className={cn('line-clamp-2 min-w-0 flex-1 text-base font-medium wrap-break-word', entry.rewound && 'text-muted-foreground line-through decoration-subtle/60', entry.kind === 'shell' && 'font-mono text-sm font-normal leading-5.5')}>
@@ -97,10 +122,10 @@ export const Entry = memo(function Entry({ entry, open, focused, arrived, first,
               <Counts additions={entry.additions} deletions={entry.deletions} />
               {entry.unresolvedErrorCount > 0 && <span className="inline-flex items-center gap-1 text-tone-fix"><TriangleAlertIcon className="size-3" />{count(entry.unresolvedErrorCount, 'unresolved error')}</span>}
               {open && entry.endTs - entry.ts > 5_000 && <span>Took {duration(entry.endTs - entry.ts)}</span>}
-              {entry.tokens && <span>{tokenCount(usedTokens(entry.tokens))} tokens{open && `: ${tokenCount(entry.tokens.read)} read, ${tokenCount(entry.tokens.written)} written`}</span>}
+              {entry.tokens && <span>{tokenCount(usedTokens(entry.tokens))} tokens{open && `: ${tokenCount(entry.tokens.read)} input, ${tokenCount(entry.tokens.reused)} cached, ${tokenCount(entry.tokens.written)} output`}</span>}
             </span>
           </button>
-          {open && <div className="px-2"><EntryDetails entry={entry} onRequest={onRequest} /></div>}
+          {open && <div className="px-2"><EntryDetails entry={original} onRequest={follow} /></div>}
         </div>
       </div>
     </article>

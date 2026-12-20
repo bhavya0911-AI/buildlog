@@ -91,6 +91,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRo
                   )
                 })}
               </ul>
+              {sync?.roots.some((root) => root.source === 'T3 Code') && <p className="text-xs text-muted-foreground">T3 Code syncs Antigravity and ChatGPT (Codex) conversations. Continue them in T3 Code.</p>}
               {!!sync?.errors.length && <p className="text-sm text-destructive">{sync.errors[0]}</p>}
             </FieldSet>
           </Group>

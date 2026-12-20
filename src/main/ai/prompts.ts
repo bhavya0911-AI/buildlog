@@ -1,3 +1,4 @@
+import { APP_NAMES, type SessionApp } from '@shared/types'
 const RULES = `You are reading the recorded history of a finished or ongoing Claude Code session, supplied inside <history>. You are only documenting it.
 
 Rules:
@@ -39,6 +40,5 @@ export const ASK_SYSTEM = `${RULES}
 
 Answer the user's question about this session. Lead with the answer. Keep it as short as the question allows and cite the requests you relied on. If the history does not contain the answer, say "The history of this session doesn't show that." and mention the closest thing it does show.`
 
-/** Antigravity sessions were done by Google's agent, so Claude must not be credited with them. */
-export const wrapHistory = (text: string, app: 'claude' | 'antigravity' = 'claude') =>
-  `${app === 'antigravity' ? 'This session was recorded by Antigravity, Google\'s coding agent, not Claude Code. Wherever these rules say Claude, read Antigravity.\n\n' : ''}<history>\n${text}\n</history>`
+export const wrapHistory = (text: string, app: SessionApp = 'claude') =>
+  `${app === 'claude' ? '' : `Credit this session to ${APP_NAMES[app]}. Wherever these rules say Claude, read ${APP_NAMES[app]}.\n\n`}<history>\n${text}\n</history>`

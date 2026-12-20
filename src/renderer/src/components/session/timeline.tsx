@@ -7,13 +7,13 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Hint } from '@/components/hint'
-import { Entry } from '@/components/session/entry'
+import { Entry, type EntrySource } from '@/components/session/entry'
 import { ROW_OFFSET, SessionStrip } from '@/components/session/strip'
 import { LABEL_META } from '@/lib/change-types'
 import { count, dayKey, dayLabel } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { searchTerms } from '@shared/search'
-import { LABELS, type EntrySummary, type Label, type SearchHit } from '@shared/types'
+import { projectEntryId, LABELS, type EntrySummary, type Label, type SearchHit } from '@shared/types'
 
 export interface JumpTarget {
   entryId: string
@@ -24,15 +24,16 @@ export interface JumpTarget {
 }
 
 interface TimelineProps {
-  sessionId: string
+  scopeId: string
+  sources?: Map<string, EntrySource>
   entries: EntrySummary[]
   jump: JumpTarget | null
-  onRequest: (seq: number) => void
+  onRequest?: (seq: number) => void
   /** Shown above the strip. */
   summary?: ReactNode
 }
 
-export function Timeline({ sessionId, entries, jump, onRequest, summary }: TimelineProps) {
+export function Timeline({ scopeId, sources, entries, jump, onRequest, summary }: TimelineProps) {
   const scroller = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
@@ -55,19 +56,24 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
   const terms = useMemo(() => searchTerms(text), [text])
   const finding = terms.join('').length >= 2
   // Searching again when entries change keeps results right while a session is live.
-  const revision = entries.length ? `${entries.length}:${entries.at(-1)!.endTs}` : ''
+  const project = !!sources
+  const searchLabel = project ? 'Find in this project' : 'Find in this session'
+  const revision = project ? entries : entries.length ? `${entries.length}:${entries.at(-1)!.endTs}` : ''
   useEffect(() => {
     if (!finding) {
       setFound(null)
       return
     }
     let stopped = false
-    const timer = setTimeout(() => void window.buildlog.searchSession(sessionId, text).then((hits) => !stopped && setFound({ text, hits })), 60)
+    const timer = setTimeout(async () => {
+      const hits = project ? await window.buildlog.searchProject(scopeId, text) : await window.buildlog.searchSession(scopeId, text)
+      if (!stopped) setFound({ text, hits: project ? hits.map((hit) => ({ ...hit, entryId: projectEntryId(hit.sessionId, hit.entryId) })) : hits })
+    }, 60)
     return () => {
       stopped = true
       clearTimeout(timer)
     }
-  }, [sessionId, text, finding, revision])
+  }, [scopeId, project, text, finding, revision])
 
   const counts = useMemo(() => {
     const map = new Map<Label, number>()
@@ -78,7 +84,12 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
   const filtering = labels.length > 0
   const shown = useMemo(() => (filtering ? entries.filter((e) => e.counted && labels.includes(e.label)) : entries), [entries, filtering, labels])
   const shownIds = useMemo(() => new Set(shown.map((e) => e.id)), [shown])
-  const hits = useMemo(() => (finding && found ? found.hits.filter((h) => shownIds.has(h.entryId)) : []), [finding, found, shownIds])
+  const hits = useMemo(() => {
+    if (!finding || !found) return []
+    const matches = found.hits.filter((h) => shownIds.has(h.entryId))
+    if (sources) matches.sort((a, b) => sources.get(b.entryId)!.entry.seq - sources.get(a.entryId)!.entry.seq)
+    return matches
+  }, [finding, found, shownIds, sources])
   const finds = useMemo(() => new Map(hits.map((h) => [h.entryId, h])), [hits])
   const at = current ? hits.findIndex((h) => h.entryId === current) : -1
   const settled = finding && found?.text === text
@@ -283,8 +294,8 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
               <InputGroupInput
                 ref={search}
                 value={query}
-                aria-label="Find in this session"
-                placeholder="Find in this session"
+                aria-label={searchLabel}
+                placeholder={searchLabel}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -383,6 +394,7 @@ export function Timeline({ sessionId, entries, jump, onRequest, summary }: Timel
                     <Entry
                       key={entry.id}
                       entry={entry}
+                      source={sources?.get(entry.id)}
                       open={open.has(entry.id)}
                       focused={focusedId === entry.id}
                       arrived={!seen.current.has(entry.id)}

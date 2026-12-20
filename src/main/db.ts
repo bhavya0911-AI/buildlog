@@ -292,7 +292,7 @@ export class Store {
     return {
       id: r.id, projectId: r.project, projectName: customProject ?? projectName(r.project), title: customTitle ?? (r.title || 'Untitled session'), titleSource: customTitle ? 'custom' : (r.title_source ?? 'prompt'), startedAt: r.started_at ?? r.mtime, updatedAt: r.updated_at ?? r.mtime,
       promptCount: r.prompts ?? 0, fileCount: r.files ?? 0, lastActivity: r.last || null, syncState: state, syncError: r.error, lastSyncedAt: r.synced_at ?? 0, sourcePath: r.path, sourceBytes: r.size ?? 0,
-      forkedFrom: r.fork_of, claudeVersion: r.version, gitBranch: r.branch, compactions: r.compactions ?? 0, skippedLines: r.skipped ?? 0, hasDoc: !!r.doc, agent: r.app === 'antigravity' ? 'antigravity' : 'claude',
+      forkedFrom: r.fork_of, claudeVersion: r.version, gitBranch: r.branch, compactions: r.compactions ?? 0, skippedLines: r.skipped ?? 0, hasDoc: !!r.doc, agent: r.app === 'antigravity' || r.app === 'chatgpt' ? r.app : 'claude',
       context: r.context_used ? { used: r.context_used, size: Math.max(r.context_used, windowFor(r.context_model, windows)), compactAt: null, parts: [], at: r.context_at } : null,
     }
   }
@@ -482,18 +482,18 @@ export class Store {
    * Every matching request, with the place it matched best. Every word has to be there, at least as the start of a word.
    * A request copied into a fork is kept only in the session it came from.
    */
-  private findRequests(query: string, session?: string): (SearchHit & { score: number })[] {
+  private findRequests(query: string, session?: string, project?: string): (SearchHit & { score: number })[] {
     const match = toMatch(query)
     if (!match) return []
     const snippets = SEARCH_FIELDS.map((f, i) => `snippet(search, ${i + 2}, char(1), char(2), '…', ${SNIPPET_WORDS[f]}) ${f}`).join(', ')
     const rows = this.sql(`SELECT search.session, search.entry, bm25(search, ${SEARCH_WEIGHTS}) score, ${snippets}, e.seq, e.ts
       FROM search JOIN entries e ON e.session = search.session AND e.id = search.entry JOIN sessions s ON s.id = search.session
-      WHERE search MATCH ? AND (? IS NULL OR search.session = ?) AND s.id NOT IN (SELECT session FROM deleted)
-      ORDER BY s.fork_of IS NOT NULL, s.started_at, e.seq LIMIT 5000`).all(match, session ?? null, session ?? null) as Row[]
+      WHERE search MATCH ? AND (? IS NULL OR search.session = ?) AND (? IS NULL OR s.project = ?) AND s.id NOT IN (SELECT session FROM deleted)
+      ORDER BY s.fork_of IS NOT NULL, s.started_at, e.seq LIMIT 5000`).all(match, session ?? null, session ?? null, project ?? null, project ?? null) as Row[]
     const seen = new Set<string>()
     const hits: (SearchHit & { score: number })[] = []
     for (const r of rows) {
-      if (!session && seen.has(r.entry)) continue
+      if (!session && project === undefined && seen.has(r.entry)) continue
       seen.add(r.entry)
       const field = SEARCH_FIELDS.find((f) => String(r[f] ?? '').includes('\u0001')) ?? 'request'
       hits.push({ sessionId: r.session, entryId: r.entry, seq: r.seq, ts: r.ts, snippet: String(r[field]).replace(/\s+/g, ' ').trim(), field, score: r.score })
@@ -513,6 +513,11 @@ export class Store {
       list.sort((a, b) => FIELD_RANK[a.field] - FIELD_RANK[b.field] || a.score - b.score || b.ts - a.ts)
       return { sessionId, best: list[0]!.field, total: list.length, hits: list.slice(0, perSession).map(({ score: _, ...hit }) => hit) }
     })
+  }
+
+  // The project timeline picks the visible copy of a forked request.
+  searchProject(project: string, query: string): SearchHit[] {
+    return this.findRequests(query, undefined, project).map(({ score: _, ...hit }) => hit)
   }
 
   /** Every matching request in one session, newest first. */

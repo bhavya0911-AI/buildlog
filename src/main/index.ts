@@ -12,6 +12,8 @@ import { ChatManager, type ChatPlace } from './chat/manager'
 import { withChats } from './chat/pending'
 import { sessionCwd } from './chat/where'
 import { CHAT_MODES, IMAGE_COUNT, IMAGE_LIMIT, IMAGE_TYPES, type ChatAnswer, type ChatImage, type ChatOptions } from '@shared/chat'
+import { t3Summary } from './t3-usage'
+import { projectTimeline } from './project-timeline'
 import { whatsNew } from './whats-new'
 import { PROJECTS, Store } from './db'
 import { exportName, toJson, toMarkdown } from './export'
@@ -166,6 +168,7 @@ function registerIpc(): void {
     const from = chats.forkOf(String(id))
     return store.entry(String(id), String(entry)) ?? (from ? store.entry(from, String(entry)) : null)
   })
+  handle('t3-usage', () => t3Summary(join(homedir(), '.t3', 'userdata')))
   handle('usage', () => store.usage())
   handle('plan-limits', () => store.limits())
   handle('search', (query) => store.search(String(query)))
@@ -251,6 +254,8 @@ function registerIpc(): void {
     return resolve(result.filePaths[0])
   })
 
+  handle('project-timeline', (id) => projectTimeline(store, project(id)[0]))
+  handle('search-project', (id, query) => store.searchProject(String(id), String(query)))
   handle('whats-new', (id) => whatsNew(store, project(id)[0]))
   handle('plan', (id) => store.plan(String(id)))
   handle('save-plan', savePlan)
@@ -326,6 +331,7 @@ function elsewhere(id: string): 'busy' | 'idle' | null {
 
 /** Where Claude has to start to continue a saved session. */
 function placeFor(s: SessionSummary): ChatPlace {
+  if (s.agent !== 'claude') throw new Error('Continue this conversation in its original app.')
   if (!s.sourcePath || s.syncState === 'archived' || !existsSync(s.sourcePath)) throw new Error('Claude Code no longer has this session, so it cannot be continued.')
   const cwd = sessionCwd(s.sourcePath)
   if (!cwd) throw new Error('Buildlog could not tell which folder this session ran in.')

@@ -115,7 +115,7 @@ export function SessionView({ session, parentTitle, jump, claude, settings, onCh
                   <GitForkIcon className="size-3" />Forked
                 </button>
               )}
-              {!canChat && <span className="inline-flex items-center gap-1.5" title="Made in Antigravity. Buildlog only reads it, so there is no chat."><AppLogo app={session.agent} className="size-3" />{APP_NAMES[session.agent]}</span>}
+              {!canChat && <span className="inline-flex items-center gap-1.5" title={session.id.startsWith('t3:') ? 'Imported from T3 Code. Continue this conversation there.' : 'Read-only conversation'}><AppLogo app={session.agent} className="size-3" />{APP_NAMES[session.agent]}</span>}
               <SyncBadge session={session} className="text-sm" />
               <Separator orientation="vertical" className="h-3.5 bg-border data-vertical:self-center" />
             </div>
@@ -133,7 +133,7 @@ export function SessionView({ session, parentTitle, jump, claude, settings, onCh
                 </DropdownMenuGroup>
                 <DropdownMenuSeparator />
                 <DropdownMenuGroup>
-                  <DropdownMenuItem disabled={session.syncState === 'archived'} onClick={() => void window.buildlog.revealTranscript(session.id)}><FolderOpenIcon />Show original transcript</DropdownMenuItem>
+                  <DropdownMenuItem disabled={session.syncState === 'archived'} onClick={() => void window.buildlog.revealTranscript(session.id)}><FolderOpenIcon />{session.sourcePath.endsWith('statev2.sqlite') ? 'Show T3 Code database' : 'Show original transcript'}</DropdownMenuItem>
                 </DropdownMenuGroup>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -170,7 +170,7 @@ export function SessionView({ session, parentTitle, jump, claude, settings, onCh
 
       {/* Hidden, not removed, so coming back finds the same place, filters and open requests. */}
       <Activity mode={tab === 'timeline' ? 'visible' : 'hidden'}>
-        {error && !entries ? <Message title="This session could not be opened" text={error} /> : !entries ? <TimelineSkeleton /> : entries.length === 0 ? <Message title="Nothing recorded yet" text="Requests will appear here as soon as you send one." /> : <Timeline sessionId={session.id} entries={entries} jump={target} onRequest={openRequest} summary={panels && <Summary theme={panels} entries={entries} fileCount={session.fileCount} onRequest={openRequest} />} />}
+        {error && !entries ? <Message title="This session could not be opened" text={error} /> : !entries ? <TimelineSkeleton /> : entries.length === 0 ? <Message title="Nothing recorded yet" text="Requests will appear here as soon as you send one." /> : <Timeline scopeId={session.id} entries={entries} jump={target} onRequest={openRequest} summary={panels && <Summary theme={panels} entries={entries} fileCount={session.fileCount} onRequest={openRequest} />} />}
       </Activity>
       {tab === 'chat' && settings && (entries ? <ChatPanel session={session} entries={entries} beside={beside} claude={claude} options={settings.chat} models={settings.chatModels} onOptions={onChatOptions} onCheckClaude={onCheckClaude} onTimeline={() => setTab('timeline')} onUsage={onUsage} /> : error ? <Message title="This session could not be opened" text={error} /> : <TimelineSkeleton />)}
       {tab === 'doc' && <DocPanel session={session} entryCount={entries?.length ?? 0} claude={claude} job={docJob.state} onGenerate={() => void generate()} onCancel={docJob.cancel} onCheckClaude={onCheckClaude} onRequest={openRequest} />}

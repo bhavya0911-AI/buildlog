@@ -1,3 +1,5 @@
+import { APP_NAMES, type SessionApp } from '@shared/types'
+import { AppLogo } from '@/components/app-logo'
 import type { ReactNode } from 'react'
 import { FolderSearchIcon, GitForkIcon, RefreshCwIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -11,6 +13,7 @@ import { cn } from '@/lib/utils'
 import type { ProjectSummary, SessionSummary, SyncStatus } from '@shared/types'
 
 interface HomeProps {
+  filter: SessionApp | 'all'
   projects: ProjectSummary[] | null
   error: string | null
   sync: SyncStatus | null
@@ -36,13 +39,13 @@ function groupByAge(sessions: SessionSummary[]): [string, SessionSummary[]][] {
   return [...groups]
 }
 
-export function Home({ projects, error, sync, syncing, onSync, onOpen, onAddRoot }: HomeProps) {
+export function Home({ filter, projects, error, sync, syncing, onSync, onOpen, onAddRoot }: HomeProps) {
   const sessions = projects?.flatMap((p) => p.sessions).sort((a, b) => b.updatedAt - a.updatedAt) ?? []
   const firstImport = sessions.length === 0 && sync?.phase !== 'idle'
   return (
     <div className="flex h-full min-h-0 flex-col">
       <TitleBar
-        title="All sessions"
+        title={filter === 'all' ? 'All sessions' : `${APP_NAMES[filter]} sessions`}
         actions={
           <Button variant="outline" size="sm" onClick={onSync} disabled={syncing}>
             {syncing ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
@@ -120,6 +123,7 @@ export function SessionRow({ session, onOpen, project = true }: { session: Sessi
       >
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 sm:flex-nowrap">
+            <span className="inline-flex shrink-0 items-center gap-1 self-center text-xs text-muted-foreground"><AppLogo app={session.agent} />{APP_NAMES[session.agent]}</span>
             <span dir="auto" className="min-w-0 max-w-full truncate text-base font-medium">{session.title}</span>
             {session.forkedFrom && (
               <span className="inline-flex shrink-0 items-center gap-1 self-center text-xs text-subtle"><GitForkIcon className="size-3" />Fork</span>

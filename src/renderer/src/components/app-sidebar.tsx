@@ -1,4 +1,4 @@
-import { useMemo, useState, type DragEvent } from 'react'
+import { useState, type DragEvent } from 'react'
 import { ChevronRightIcon, ChartColumnIcon, ClockArrowDownIcon, GitForkIcon, LayoutListIcon, SearchIcon, SquarePenIcon, SettingsIcon } from 'lucide-react'
 import { useChatState } from '@/hooks/use-chat'
 import { Button } from '@/components/ui/button'
@@ -23,6 +23,10 @@ import type { RenameTarget } from '@/components/rename-dialog'
 import { APP_NAMES, type ProjectSummary, type SessionApp, type SessionSummary, type SyncStatus } from '@shared/types'
 
 interface AppSidebarProps {
+  shown: ProjectSummary[] | null
+  apps: Set<SessionApp>
+  app: SessionApp | 'all'
+  pick: (next: SessionApp | 'all') => void
   projects: ProjectSummary[] | null
   activeSession: string | null
   activeProject: string | null
@@ -48,16 +52,7 @@ const SHOWN = 3
 const RECENT = 7 * 24 * 60 * 60 * 1000
 const AGENT_TAB = '-mb-px min-w-0 flex-auto rounded-none border-b-2 border-transparent px-1.5 text-sidebar-foreground/75 hover:bg-transparent hover:text-foreground aria-pressed:border-foreground aria-pressed:bg-transparent aria-pressed:font-semibold aria-pressed:text-foreground'
 
-export function AppSidebar({ projects, activeSession, activeProject, home, starting, onNew, sync, onHome, onOpen, onOpenProject, onArrange, onRename, onDelete, onSearch, onSettings, usage, onUsage }: AppSidebarProps) {
-  const apps = useMemo(() => new Set((projects ?? []).flatMap((p) => p.sessions.map((s) => s.agent))), [projects])
-  const [picked, setPicked] = useState<SessionApp | 'all'>(() => (localStorage.getItem('sidebar-app') as SessionApp | null) ?? 'all')
-  const app = apps.size > 1 && apps.has(picked as SessionApp) ? picked : 'all'
-  const pick = (next: SessionApp | 'all') => {
-    setPicked(next)
-    if (next === 'all') localStorage.removeItem('sidebar-app')
-    else localStorage.setItem('sidebar-app', next)
-  }
-  const shown = useMemo(() => (app === 'all' || !projects ? projects : projects.map((p) => ({ ...p, sessions: p.sessions.filter((s) => s.agent === app) })).filter((p) => p.sessions.length)), [projects, app])
+export function AppSidebar({ shown, apps, app, pick, projects, activeSession, activeProject, home, starting, onNew, sync, onHome, onOpen, onOpenProject, onArrange, onRename, onDelete, onSearch, onSettings, usage, onUsage }: AppSidebarProps) {
   const ids = shown?.map((p) => p.id) ?? []
   // Moving what is shown keeps the hidden ones where they were.
   const order = useReorder(ids, (next) => onArrange(null, keepHidden(projects?.map((p) => p.id) ?? [], next)))
@@ -98,12 +93,12 @@ export function AppSidebar({ projects, activeSession, activeProject, home, start
         </SidebarMenu>
         {apps.size > 1 && (
           <div className="@container px-2 pb-1">
-            <ToggleGroup aria-label="Show sessions from" size="sm" spacing={1} value={[app]} onValueChange={(v) => v[0] && pick(v[0] as SessionApp | 'all')} className="w-full rounded-none border-b border-sidebar-border data-[size=sm]:rounded-none">
+            <ToggleGroup aria-label="Show sessions from" size="sm" spacing={1} value={[app]} onValueChange={(v) => v[0] && pick(v[0] as SessionApp | 'all')} className={cn('w-full rounded-none border-b border-sidebar-border data-[size=sm]:rounded-none', apps.size > 2 && 'grid grid-cols-2')}>
               <ToggleGroupItem value="all" className={AGENT_TAB}>All</ToggleGroupItem>
-              {(Object.keys(APP_NAMES) as SessionApp[]).map((id) => (
+              {(Object.keys(APP_NAMES) as SessionApp[]).filter((id) => apps.has(id)).map((id) => (
                 <ToggleGroupItem key={id} value={id} aria-label={APP_NAMES[id]} title={`Only ${APP_NAMES[id]} sessions`} className={cn(AGENT_TAB, 'gap-1.5')}>
                   <AppLogo app={id} />
-                  <span className="hidden truncate @min-[15rem]:inline">{id === 'claude' ? 'Claude' : APP_NAMES[id]}</span>
+                  <span className="truncate">{id === 'claude' ? 'Claude' : APP_NAMES[id]}</span>
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
@@ -253,13 +248,13 @@ function SessionItem({ session, active, onDragStart, onUp, onDown, onRename, onD
       <SidebarMenuSubButton
         isActive={active}
         aria-current={active ? 'page' : undefined}
-        render={<button type="button" draggable onDragStart={onDragStart} onClick={onOpen} title={`${session.title}${session.agent === 'antigravity' ? '\nAntigravity' : ''}\nLast activity ${fullDate(session.updatedAt)}`} />}
+        render={<button type="button" draggable onDragStart={onDragStart} onClick={onOpen} title={`${session.title}${session.agent !== 'claude' ? '\n' + APP_NAMES[session.agent] : ''}\nLast activity ${fullDate(session.updatedAt)}`} />}
         className={cn('w-full text-left group-hover/row:pr-7', menu && 'pr-7')}
       >
         {chat === 'waiting' ? <span aria-hidden className={cn('mx-[3px] size-1.5 shrink-0 rounded-full', active ? 'bg-current' : 'bg-tone-fix')} /> : chat === 'working' ? <Spinner className="size-3" /> : session.syncState === 'live' && <LiveDot />}
         {session.syncState === 'syncing' && !chat && <Spinner className="size-3" />}
         {session.forkedFrom && <GitForkIcon aria-label="Fork" className="size-3! text-subtle!" />}
-        {session.agent === 'antigravity' && <AppLogo app="antigravity" className="size-3" />}
+        {session.agent !== 'claude' && <AppLogo app={session.agent} className="size-3" />}
         <span dir="auto" className="min-w-0 flex-1 truncate">{session.title}</span>
         {chat === 'waiting' && !active && <span className="ml-auto shrink-0 text-xs text-tone-fix">Needs you</span>}
       </SidebarMenuSubButton>

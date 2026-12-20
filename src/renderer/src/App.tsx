@@ -1,3 +1,4 @@
+import type { SessionApp } from '@shared/types'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { SidebarInset, SidebarProvider, useSidebar } from '@/components/ui/sidebar'
@@ -23,6 +24,15 @@ const Dials = __DIALKIT__ ? lazy(() => import('@/dev/dials')) : null
 
 export function App() {
   const { projects, error, arrange, rename: saveName } = useProjects()
+  const apps = useMemo(() => new Set((projects ?? []).flatMap((p) => p.sessions.map((s) => s.agent))), [projects])
+  const [picked, setPicked] = useState<SessionApp | 'all'>(() => (localStorage.getItem('sidebar-app') as SessionApp | null) ?? 'all')
+  const app = apps.size > 1 && apps.has(picked as SessionApp) ? picked : 'all'
+  const pick = (next: SessionApp | 'all') => {
+    setPicked(next)
+    if (next === 'all') localStorage.removeItem('sidebar-app')
+    else localStorage.setItem('sidebar-app', next)
+  }
+  const shown = useMemo(() => (app === 'all' || !projects ? projects : projects.map((p) => ({ ...p, sessions: p.sessions.filter((s) => s.agent === app) })).filter((p) => p.sessions.length)), [projects, app])
   const sync = useSyncStatus()
   const { settings, update, addRoot, remember } = useSettings()
   const { status: claude, check } = useClaude()
@@ -138,7 +148,7 @@ export function App() {
     <TooltipProvider delay={450}>
       <SidebarProvider className="h-svh min-h-0" style={{ '--sidebar-width': `${sidebar.width}px` } as React.CSSProperties}>
         <SidebarEdge panel={sidebar} />
-        <AppSidebar usage={usage} onUsage={() => setUsage(true)} projects={projects} activeSession={usage || starting ? null : (session?.id ?? null)} activeProject={usage || starting ? null : (project?.id ?? null)} home={!usage && !starting && !session && !project} starting={!usage && starting !== null} onNew={() => { setUsage(false); setStarting({ project: session?.projectId ?? project?.id ?? null }) }} sync={sync} onHome={() => { setUsage(false); setStarting(null); setSessionId(null); setProjectId(null) }} onOpen={open} onOpenProject={openProject} onArrange={move} onRename={setRenaming} onDelete={setDeleting} onSearch={() => setSearching(true)} onSettings={() => setConfiguring(true)} />
+        <AppSidebar shown={shown} apps={apps} app={app} pick={pick} usage={usage} onUsage={() => setUsage(true)} projects={projects} activeSession={usage || starting ? null : (session?.id ?? null)} activeProject={usage || starting ? null : (project?.id ?? null)} home={!usage && !starting && !session && !project} starting={!usage && starting !== null} onNew={() => { setUsage(false); setStarting({ project: session?.projectId ?? project?.id ?? null }) }} sync={sync} onHome={() => { setUsage(false); setStarting(null); setSessionId(null); setProjectId(null) }} onOpen={open} onOpenProject={openProject} onArrange={move} onRename={setRenaming} onDelete={setDeleting} onSearch={() => setSearching(true)} onSettings={() => setConfiguring(true)} />
         <SidebarInset className="h-svh min-w-0 overflow-hidden">
           <ErrorBoundary resetKey={usage ? 'usage' : starting ? 'new' : session ? `s:${session.id}` : project ? `p:${project.id}` : 'home'}>
             {usage ? (
@@ -150,7 +160,7 @@ export function App() {
             ) : project ? (
               <ProjectView key={project.id} project={project} tab={projectTab} onTab={setProjectTab} claude={claude} onCheckClaude={() => void check(true)} onNew={() => setStarting({ project: project.id })} onOpen={open} />
             ) : (
-              <Home projects={projects} error={error} sync={sync} syncing={syncing} onSync={() => void syncAll()} onOpen={open} onAddRoot={() => void addRoot()} />
+              <Home projects={shown} filter={app} error={error} sync={sync} syncing={syncing} onSync={() => void syncAll()} onOpen={open} onAddRoot={() => void addRoot()} />
             )}
           </ErrorBoundary>
         </SidebarInset>

@@ -1,5 +1,5 @@
 import type { PlanDoc } from './plan'
-import type { ContextUse, PlanLimits, TokenUse, UsageRow } from './usage'
+import type { ContextUse, PlanLimits, TokenUse, UsageRow, T3Summary } from './usage'
 import type { ChatAnswer, ChatEvent, ChatImage, ChatModel, ChatOptions, ChatSnapshot, Elsewhere } from './chat'
 
 /**
@@ -139,6 +139,13 @@ export interface EntrySummary {
   unresolvedErrorCount: number
 }
 
+export interface ProjectEntry extends EntrySummary {
+  sourceId: string
+  sourceSeq: number
+}
+
+export const projectEntryId = (session: string, entry: string) => JSON.stringify([session, entry])
+
 export const CHANGE_KINDS = ['new', 'design', 'fixed', 'removed'] as const
 export type ChangeKind = (typeof CHANGE_KINDS)[number]
 
@@ -177,8 +184,8 @@ export const NO_PROJECT = 'No project folder'
 export type SyncState = 'live' | 'synced' | 'syncing' | 'archived' | 'error'
 
 /** Coding agents whose sessions Buildlog shows. Only Claude can be chatted with. */
-export type SessionApp = 'claude' | 'antigravity'
-export const APP_NAMES: Record<SessionApp, string> = { claude: 'Claude Code', antigravity: 'Antigravity' }
+export type SessionApp = 'claude' | 'antigravity' | 'chatgpt'
+export const APP_NAMES: Record<SessionApp, string> = { claude: 'Claude Code', antigravity: 'Antigravity', chatgpt: 'ChatGPT' }
 
 export interface SessionSummary {
   id: string
@@ -526,6 +533,7 @@ export interface BuildlogApi {
   listEntries(sessionId: string): Promise<EntrySummary[]>
   getEntry(sessionId: string, entryId: string): Promise<EntryDetail | null>
   /** The tokens of every request, each counted once. */
+  getT3Usage(): Promise<T3Summary | null>
   getUsage(): Promise<UsageRow[]>
   /** Your plan's limits, as Claude Code last passed them on in a chat. */
   getPlanLimits(): Promise<PlanLimits | null>
@@ -549,6 +557,8 @@ export interface BuildlogApi {
   clearQuestions(sessionId: string): Promise<void>
   cancelAi(jobId: string): Promise<void>
   exportSession(sessionId: string, format: 'markdown' | 'json'): Promise<string | null>
+  projectTimeline(projectId: string): Promise<ProjectEntry[]>
+  searchProject(projectId: string, query: string): Promise<SearchHit[]>
   getWhatsNew(projectId: string): Promise<Change[]>
   getPlan(projectId: string): Promise<PlanDoc | null>
   savePlan(projectId: string, doc: PlanDoc): Promise<void>

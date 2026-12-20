@@ -1,23 +1,49 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ChevronDownIcon } from 'lucide-react'
 import { AppLogo } from '@/components/app-logo'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { T3Overview } from './t3-overview'
+import { Days } from './usage-days'
 import { TitleBar, TitleBarRow } from '@/components/title-bar'
 import { PlanLimitsSection } from '@/components/usage/meter'
 import { useUsage } from '@/hooks/use-usage'
-import { count, date, tokenCount } from '@/lib/format'
-import { axisStep, lastDays, perDay, perSession } from '@/lib/usage'
+import { count, tokenCount } from '@/lib/format'
+import { lastDays, perSession } from '@/lib/usage'
 import { cn } from '@/lib/utils'
-import { sumTokens, usedTokens, type UsageRow } from '@shared/usage'
+import { sumTokens, usedTokens, type T3Summary } from '@shared/usage'
 import { APP_NAMES, type ProjectSummary, type SessionApp } from '@shared/types'
 
 const SPANS = ['7', '30', '90'] as const
-const COLUMNS = 'grid grid-cols-[minmax(0,1fr)_5rem] gap-x-4 lg:grid-cols-[minmax(0,1fr)_4.5rem_5rem_5rem_5rem]'
+const COLUMNS = 'grid grid-cols-[minmax(0,1fr)_5rem] gap-x-4 lg:grid-cols-[minmax(0,1fr)_4.5rem_5rem_5rem_5rem_5rem]'
 
 export function UsagePage({ projects, onOpen }: { projects: ProjectSummary[] | null; onOpen: (sessionId: string) => void }) {
+  const [summary, setSummary] = useState<T3Summary | null>(null)
+  const [mode, setMode] = useState('t3')
+  useEffect(() => {
+    let stopped = false
+    const read = () => void window.buildlog.getT3Usage().then((next) => {
+      if (!stopped) setSummary(next)
+    })
+    read()
+    const timer = setInterval(read, 15_000)
+    return () => { stopped = true; clearInterval(timer) }
+  }, [])
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <TitleBar title="Usage" actions={summary && (
+        <ToggleGroup aria-label="Usage source" variant="outline" size="sm" spacing={0} value={[mode]} onValueChange={(v) => v[0] && setMode(String(v[0]))}>
+          <ToggleGroupItem value="t3">T3 Code</ToggleGroupItem>
+          <ToggleGroupItem value="sessions">Sessions</ToggleGroupItem>
+        </ToggleGroup>
+      )} />
+      {summary && mode === 't3' ? <T3Overview summary={summary} /> : <SessionUsage projects={projects} onOpen={onOpen} />}
+    </div>
+  )
+}
+
+function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null; onOpen: (sessionId: string) => void }) {
   const { rows, error } = useUsage()
   const [span, setSpan] = useState('30')
   const [picked, setPicked] = useState('all')
@@ -35,8 +61,7 @@ export function UsagePage({ projects, onOpen }: { projects: ProjectSummary[] | n
   const bySession = useMemo(() => perSession(shown), [shown])
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <TitleBar title="Usage" />
+    <>
       <TitleBarRow>
         <div className="flex flex-wrap items-center gap-2">
           <ToggleGroup aria-label="Time" variant="outline" size="sm" spacing={0} value={[span]} onValueChange={(v) => v[0] && setSpan(v[0] as string)}>
@@ -54,7 +79,7 @@ export function UsagePage({ projects, onOpen }: { projects: ProjectSummary[] | n
           {apps.size > 1 && (
             <ToggleGroup aria-label="App" variant="outline" size="sm" spacing={0} value={[app]} onValueChange={(v) => v[0] && setApp(v[0] as SessionApp | 'all')}>
               <ToggleGroupItem value="all">All apps</ToggleGroupItem>
-              {(Object.keys(APP_NAMES) as SessionApp[]).map((id) => <ToggleGroupItem key={id} value={id} className="gap-1.5"><AppLogo app={id} />{APP_NAMES[id]}</ToggleGroupItem>)}
+              {(Object.keys(APP_NAMES) as SessionApp[]).filter((id) => apps.has(id)).map((id) => <ToggleGroupItem key={id} value={id} className="gap-1.5"><AppLogo app={id} />{APP_NAMES[id]}</ToggleGroupItem>)}
             </ToggleGroup>
           )}
         </div>
@@ -66,13 +91,13 @@ export function UsagePage({ projects, onOpen }: { projects: ProjectSummary[] | n
               <h2 className="text-sm text-muted-foreground">Tokens used</h2>
               <p className="mt-0.5 text-2xl font-semibold tabular-nums">{rows ? tokenCount(usedTokens(total)) : <>&nbsp;</>}</p>
               <p className="mt-1 text-sm text-muted-foreground tabular-nums">
-                {error ? `The tokens could not be read. ${error}` : !rows ? <>&nbsp;</> : shown.length === 0 ? 'No tokens were used in these days.' : `${tokenCount(total.read)} read, ${tokenCount(total.written)} written. Another ${tokenCount(total.reused)} reused.`}
+                {error ? `The tokens could not be read. ${error}` : !rows ? <>&nbsp;</> : shown.length === 0 ? 'No token counts are available for these days.' : `${tokenCount(total.read)} input including cache writes, ${tokenCount(total.reused)} cached, ${tokenCount(total.written)} output.`}
               </p>
               <Days rows={shown} days={days} />
             </section>
             <div className="text-sm">
               <PlanLimitsSection />
-              <p className="mt-4 text-xs text-subtle">These cover everything on your Claude plan, not only Buildlog. They update when Claude replies in a Buildlog chat. Antigravity's limits are not shown, because it does not save them.</p>
+              <p className="mt-4 text-xs text-subtle">These cover everything on your Claude plan, not only Buildlog. They update when Claude replies in a Buildlog chat. T3 Code plan limits are unavailable here.</p>
             </div>
           </div>
           {bySession.length > 0 && (
@@ -80,8 +105,9 @@ export function UsagePage({ projects, onOpen }: { projects: ProjectSummary[] | n
               <div className={cn(COLUMNS, 'sticky top-0 z-10 border-b bg-background py-2 text-xs text-subtle')}>
                 <span>{count(bySession.length, 'session')}</span>
                 <span className="hidden text-right lg:block">Requests</span>
-                <span className="hidden text-right lg:block">Read</span>
-                <span className="hidden text-right lg:block">Written</span>
+                <span className="hidden text-right lg:block">Input</span>
+                <span className="hidden text-right lg:block">Cached</span>
+                <span className="hidden text-right lg:block">Output</span>
                 <span className="text-right">Used</span>
               </div>
               <ul className="pt-2">
@@ -90,9 +116,10 @@ export function UsagePage({ projects, onOpen }: { projects: ProjectSummary[] | n
                   return (
                     <li key={sessionId} className="-mx-3">
                       <button type="button" onClick={() => onOpen(sessionId)} className={cn(COLUMNS, 'w-full items-baseline rounded-lg px-3 py-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset')}>
-                        <span className="flex min-w-0 items-baseline gap-2">{session.agent === 'antigravity' && <AppLogo app="antigravity" className="self-center" />}<span className="truncate text-base font-medium">{session.title}</span>{!project && <span className="max-w-[40%] shrink-0 truncate text-muted-foreground">{session.projectName}</span>}</span>
+                        <span className="flex min-w-0 items-baseline gap-2">{session.agent !== 'claude' && <AppLogo app={session.agent} className="self-center" />}<span className="truncate text-base font-medium">{session.title}</span>{!project && <span className="max-w-[40%] shrink-0 truncate text-muted-foreground">{session.projectName}</span>}</span>
                         <span className="hidden text-right text-muted-foreground tabular-nums lg:block">{requests.toLocaleString()}</span>
                         <span className="hidden text-right text-muted-foreground tabular-nums lg:block">{tokenCount(tokens.read)}</span>
+                        <span className="hidden text-right text-muted-foreground tabular-nums lg:block">{tokenCount(tokens.reused)}</span>
                         <span className="hidden text-right text-muted-foreground tabular-nums lg:block">{tokenCount(tokens.written)}</span>
                         <span className="text-right font-medium tabular-nums">{tokenCount(usedTokens(tokens))}</span>
                       </button>
@@ -100,40 +127,11 @@ export function UsagePage({ projects, onOpen }: { projects: ProjectSummary[] | n
                   )
                 })}
               </ul>
-              <p className="pt-4 text-xs text-subtle">Reused tokens are earlier parts of a session that the agent reads again. They cost far less, so they are not in the totals.</p>
+              <p className="pt-4 text-xs text-subtle">Totals include cache reads. Codex usage is matched to imported T3 threads by native session ID and assigned to the preceding request by time. Missing usage records are excluded.</p>
             </section>
           )}
         </div>
       </div>
-    </div>
-  )
-}
-
-/** Tokens used on each day. */
-function Days({ rows, days }: { rows: UsageRow[]; days: number[] }) {
-  const list = useMemo(() => perDay(rows, days), [rows, days[0], days.length])
-  const step = axisStep(Math.max(...list.map((d) => usedTokens(d.tokens))))
-  const every = days.length <= 7 ? 1 : Math.ceil(days.length / 5)
-  return (
-    <div className="mt-5 grid grid-cols-[minmax(0,1fr)_2.75rem]">
-      <div className="relative h-36">
-        {[0, 1, 2].map((n) => <div key={n} className="absolute inset-x-0 border-t border-border" style={{ bottom: `${n * 50}%` }} />)}
-        <div className="absolute inset-0 flex items-end">
-          {list.map((d) => {
-            const used = usedTokens(d.tokens)
-            return (
-              <Tooltip key={d.ts}>
-                <TooltipTrigger delay={0} render={<div role="img" tabIndex={used ? 0 : -1} aria-label={`${date(d.ts)}: ${tokenCount(used)} tokens`} className="flex h-full min-w-0 flex-1 items-end justify-center rounded-sm outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring" />}>
-                  {used > 0 && <span className="block w-[70%] max-w-6 rounded-t-[4px] bg-primary" style={{ height: `${Math.max(1.5, (used / step / 2) * 100)}%` }} />}
-                </TooltipTrigger>
-                <TooltipContent><span className="flex flex-col"><span className="font-medium">{tokenCount(used)} tokens</span><span className="opacity-75">{date(d.ts)}, {count(d.requests, 'request')}</span></span></TooltipContent>
-              </Tooltip>
-            )
-          })}
-        </div>
-      </div>
-      <div aria-hidden className="relative text-right text-xs text-subtle tabular-nums">{[1, 2].map((n) => <span key={n} className="absolute right-0 translate-y-1/2" style={{ bottom: `${n * 50}%` }}>{tokenCount(n * step)}</span>)}</div>
-      <div aria-hidden className="flex pt-1.5 text-xs whitespace-nowrap text-subtle">{days.map((ts, i) => <span key={ts} className="flex min-w-0 flex-1 justify-center">{(days.length - 1 - i) % every === 0 && <span>{date(ts)}</span>}</span>)}</div>
-    </div>
+    </>
   )
 }

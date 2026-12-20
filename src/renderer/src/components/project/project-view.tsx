@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SessionHeadings, SessionRow } from '@/components/home'
+import { ProjectTimeline } from '@/components/project/project-timeline'
 import { WhatsNewPanel } from '@/components/project/whats-new-panel'
 import { PlanPanel } from '@/components/project/plan-panel'
 import { StoryPanel } from '@/components/project/story-panel'
@@ -12,7 +13,7 @@ import { useAiJob } from '@/hooks/use-ai-job'
 import { count, range } from '@/lib/format'
 import type { ClaudeStatus, ProjectSummary } from '@shared/types'
 
-export type ProjectTab = 'sessions' | 'story' | 'plan' | 'news'
+export type ProjectTab = 'sessions' | 'timeline' | 'story' | 'plan' | 'news'
 
 interface ProjectViewProps {
   project: ProjectSummary
@@ -45,6 +46,7 @@ export function ProjectView({ project, tab, onTab, claude, onCheckClaude, onNew,
       <TitleBarRow>
         <TabsList>
           <TabsTrigger value="sessions" className="px-2.5">Sessions</TabsTrigger>
+          <TabsTrigger value="timeline" className="px-2.5">Timeline</TabsTrigger>
           <TabsTrigger value="story" className="px-2.5">Story</TabsTrigger>
           <TabsTrigger value="plan" className="px-2.5">Plan</TabsTrigger>
           <TabsTrigger value="news" className="px-2.5">What’s new</TabsTrigger>
@@ -66,6 +68,8 @@ export function ProjectView({ project, tab, onTab, claude, onCheckClaude, onNew,
             </ul>
           </div>
         </div>
+      ) : tab === 'timeline' ? (
+        <ProjectTimeline project={project} onOpen={onOpen} />
       ) : tab === 'plan' ? (
         <PlanPanel project={project} />
       ) : tab === 'news' ? (

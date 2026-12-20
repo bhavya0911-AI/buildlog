@@ -57,6 +57,12 @@ Install Google's Antigravity and use it as usual. Buildlog reads its history fro
 
 Antigravity sessions are marked with its logo. Use the **All**, **Claude** and **Antigravity** tabs at the top of the sidebar to switch between them.
 
+### T3 Code
+
+Buildlog reads the local T3 Code database at `~/.t3/userdata/statev2.sqlite` in read-only mode. Open **All sessions**, click **Sync now**, then choose **ChatGPT** for T3 Codex threads or **Antigravity** for Google’s agent. The filters also apply to the sidebar. Continue these conversations in T3 Code.
+
+For Antigravity, Buildlog uses matching transcripts under `~/.t3/userdata/providers/antigravity` when available. Otherwise it reads T3 messages, as it does for Codex. Message imports include requests and replies. Codex token counts come from T3’s local usage records when available. Regular ChatGPT chats and standalone Codex history are outside this import. Threads already deleted in T3 are skipped. As with other sources, previously imported sessions remain archived if the source disappears.
+
 ### Check that everything is found
 
 Open **Settings** (⌘,) and look at **Data folders**. Each folder shows a tick when it is found. If Buildlog says "Claude Code data not found", press **Choose folder** and pick the folder where Claude Code keeps its data.
@@ -114,7 +120,9 @@ Prompt and build from inside Buildlog, with the timeline next to the chat.
 
 - **Context window.** The ring beside the message box shows how full Claude's context window is. Click it for what fills it and your plan limits. It turns orange when it is almost full. What fills it is only known once Claude has replied in a Buildlog chat. For other sessions the total comes from the transcript, so it is a close estimate.
 - **Each request.** The timeline shows the tokens every request used, subagents included.
-- **Usage.** The page above Settings has the tokens per day and per session, for 7, 30 or 90 days and for any project. "Used" is what Claude read for the first time plus what it wrote. Reused tokens, the parts of a session Claude reads again, are listed apart because they cost far less. A request that is also in a copy of its session is counted once.
+- **Usage → T3 Code.** When a compatible local daily summary is available, Buildlog shows its reporting period, snapshot time, daily totals, model breakdown, estimated costs and cache savings. Open Usage in T3 Code to refresh its saved data. Buildlog checks for updates every 15 seconds while Usage is open. Estimates can differ from your bill.
+- **Usage → Sessions.** Filter imported requests by project, provider or date. These totals can differ from T3’s overview because that includes usage outside the imported threads. Codex samples are matched by native thread ID and attributed to the preceding request by timestamp. Native helpers without their own imported thread count toward the parent. The chart groups requests by the day they started.
+- **Token calculation.** Total tokens include uncached input, cache reads, cache writes and output. Thinking is part of output. Cache hit rate is the share of input tokens served from cache. The two views are independent and never added together.
 - **Where the numbers come from.** The transcripts on your computer, and what Claude Code says while it replies in a Buildlog chat. Buildlog never contacts Claude to look up a limit, so each shows when it was last updated.
 
 ## Antigravity
@@ -141,6 +149,12 @@ Pick one in Settings, under Appearance: System, Light, Dark, Extra dark, Matcha 
 Extra dark is true black. Matcha is a white page on soft green. Tiles is bright blocks on black. Both show the session's numbers above its timeline: requests, lines written, files, the time Claude spent, and errors that were never resolved. Press the errors to open the request they came from, and again for the next one. Lines and errors of requests you rewound are left out. "Session summary" in Settings turns the numbers off, and windows too short for them leave them out.
 
 The colours are in `src/renderer/src/themes.css`.
+
+## Project timeline
+
+Click a project name in the sidebar and choose **Timeline**. Requests from all its threads appear together by day, newest first, even when the sidebar shows a single provider. The number beside the time is the project sequence. The provider and thread link above each request opens the original thread at its own request number. Click the request itself to expand details in place.
+
+Use **⌘F** to search within the project, the calendar to jump to a day, or the change labels to narrow the list. Copied history in a fork appears once. The **Sessions** tab keeps the original thread list.
 
 ## The strip above the timeline
 
@@ -230,6 +244,8 @@ It is written on this computer, without AI, so it uses no tokens and sends nothi
 | ⌥↑, ⌥↓ | Plan: move an item |
 
 ## Code
+
+See the [developer guide](docs/architecture.md) for the data flow, feature map and how to run with a separate database.
 
 ```
 src/main/transcript   transcript records -> requests, files, commands
