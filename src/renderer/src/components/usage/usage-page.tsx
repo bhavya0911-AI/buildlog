@@ -10,13 +10,13 @@ import { TitleBar, TitleBarRow } from '@/components/title-bar'
 import { PlanLimitsSection } from '@/components/usage/meter'
 import { useUsage } from '@/hooks/use-usage'
 import { count, tokenCount } from '@/lib/format'
-import { lastDays, perSession } from '@/lib/usage'
+import { estimatedCost, lastDays, perSession } from '@/lib/usage'
 import { cn } from '@/lib/utils'
 import { sumTokens, usedTokens, type T3Summary } from '@shared/usage'
 import { APP_NAMES, type ProjectSummary, type SessionApp } from '@shared/types'
 
 const SPANS = ['7', '30', '90'] as const
-const COLUMNS = 'grid grid-cols-[minmax(0,1fr)_5rem] gap-x-4 lg:grid-cols-[minmax(0,1fr)_4.5rem_5rem_5rem_5rem_5rem]'
+const COLUMNS = 'grid grid-cols-[minmax(0,1fr)_4rem_6rem] gap-x-3 lg:grid-cols-[minmax(0,1fr)_4.5rem_4.5rem_4.5rem_4.5rem_4.5rem_6rem]'
 
 export function UsagePage({ projects, onOpen }: { projects: ProjectSummary[] | null; onOpen: (sessionId: string) => void }) {
   const [summary, setSummary] = useState<T3Summary | null>(null)
@@ -88,8 +88,16 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
         <div className="w-full max-w-5xl px-5 pb-16 md:px-8">
           <div className="grid gap-x-12 gap-y-8 pt-6 lg:grid-cols-[minmax(0,1fr)_17rem]">
             <section aria-label="Tokens used" className="min-w-0">
-              <h2 className="text-sm text-muted-foreground">Tokens used</h2>
-              <p className="mt-0.5 text-2xl font-semibold tabular-nums">{rows ? tokenCount(usedTokens(total)) : <>&nbsp;</>}</p>
+              <div className="flex flex-wrap gap-x-10 gap-y-2">
+                <div>
+                  <h2 className="text-sm text-muted-foreground">Tokens used</h2>
+                  <p className="mt-0.5 text-2xl font-semibold tabular-nums">{rows ? tokenCount(usedTokens(total)) : '—'}</p>
+                </div>
+                <div>
+                  <h2 className="text-sm text-muted-foreground">Estimated cost (USD)</h2>
+                  <p className="mt-0.5 text-2xl font-semibold tabular-nums">{estimatedCost(total)}</p>
+                </div>
+              </div>
               <p className="mt-1 text-sm text-muted-foreground tabular-nums">
                 {error ? `The tokens could not be read. ${error}` : !rows ? <>&nbsp;</> : shown.length === 0 ? 'No token counts are available for these days.' : `${tokenCount(total.read)} input including cache writes, ${tokenCount(total.reused)} cached, ${tokenCount(total.written)} output.`}
               </p>
@@ -109,6 +117,7 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
                 <span className="hidden text-right lg:block">Cached</span>
                 <span className="hidden text-right lg:block">Output</span>
                 <span className="text-right">Used</span>
+                <span className="text-right">Est. cost</span>
               </div>
               <ul className="pt-2">
                 {bySession.map(({ sessionId, requests, tokens }) => {
@@ -122,12 +131,14 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
                         <span className="hidden text-right text-muted-foreground tabular-nums lg:block">{tokenCount(tokens.reused)}</span>
                         <span className="hidden text-right text-muted-foreground tabular-nums lg:block">{tokenCount(tokens.written)}</span>
                         <span className="text-right font-medium tabular-nums">{tokenCount(usedTokens(tokens))}</span>
+                        <span className="text-right font-medium tabular-nums" title={tokens.pricedTokens ? `Priced ${tokens.pricedTokens.toLocaleString()} of ${usedTokens(tokens).toLocaleString()} tokens` : 'No matching rate available'}>{estimatedCost(tokens)}</span>
                       </button>
                     </li>
                   )
                 })}
               </ul>
-              <p className="pt-4 text-xs text-subtle">Totals include cache reads. Codex usage is matched to imported T3 threads by native session ID and assigned to the preceding request by time. Missing usage records are excluded.</p>
+              <p className="pt-4 text-xs text-subtle">Estimates use standard model rates for input, cache reads, cache writes and output. Your subscription or bill may differ. * Partial estimate. A dash means pricing is unavailable.</p>
+              <p className="pt-2 text-xs text-subtle">Totals include cache reads. Codex usage is matched to imported T3 threads by native session ID and assigned to the preceding request by time. Missing usage records are excluded.</p>
             </section>
           )}
         </div>

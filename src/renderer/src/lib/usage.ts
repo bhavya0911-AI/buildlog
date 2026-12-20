@@ -28,6 +28,14 @@ export function perDay(rows: UsageRow[], days: number[]): DayUse[] {
   return list
 }
 
+const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+
+export function estimatedCost(tokens: TokenUse): string {
+  if (!tokens.pricedTokens || tokens.costUsd == null) return '—'
+  const amount = tokens.costUsd > 0 && tokens.costUsd < 0.01 ? '<$0.01' : usd.format(tokens.costUsd)
+  return tokens.pricedTokens < usedTokens(tokens) ? amount + '*' : amount
+}
+
 /** The session that used the most comes first. */
 export function perSession(rows: UsageRow[]): { sessionId: string; requests: number; tokens: TokenUse }[] {
   const map = new Map<string, { sessionId: string; requests: number; tokens: TokenUse }>()

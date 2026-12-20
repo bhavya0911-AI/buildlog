@@ -1,3 +1,4 @@
+import { priceReply } from './pricing'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { T3Bucket, T3Summary, TokenUse } from '@shared/usage'
@@ -56,28 +57,33 @@ export function codexSamples(dir: string): Map<string, Sample[]> {
     if (previous?.key === key) return previous.samples
     const cache = JSON.parse(readFileSync(path, 'utf8'))
     if (cache.version !== 21) return result
-    const files = new Map<string, any>(Object.entries(cache.files))
+    const files = new Map<string, { file: any; models: string[] }>()
+    // Journal rows use the model table from their own record.
+    const apply = (record: typeof cache) => {
+      for (const [name, file] of Object.entries(record.files)) files.set(name, { file, models: record.models ?? [] })
+    }
+    apply(cache)
     if (existsSync(path + '.changes')) {
       for (const line of readFileSync(path + '.changes', 'utf8').split('\n')) {
         if (!line.trim()) continue
         const delta = JSON.parse(line)
         if (delta.version !== 21 || delta.baseId !== cache.baseId) continue
-        for (const [name, file] of Object.entries(delta.files)) files.set(name, file)
+        apply(delta)
       }
     }
     const seen = new Set<string>()
-    for (const file of files.values()) {
+    for (const { file, models } of files.values()) {
       if (file?.p !== 'codex' || !Array.isArray(file.r)) continue
       for (const row of file.r) {
         if (!Array.isArray(row)) continue
-        const [ts, , , input, reused, write, written, , key] = row
+        const [ts, model, , input, reused, write, written, , key] = row
         if (![ts, input, reused, write, written].every(count) || typeof key !== 'string' || seen.has(key)) continue
         let ref
         try { ref = JSON.parse(key) } catch { continue }
         if (!Array.isArray(ref) || ref[0] !== 'codex' || typeof ref[1] !== 'string' || !ref[2]) continue
         seen.add(key)
         const list = result.get(ref[1]) ?? []
-        list.push({ ts, tokens: { read: input + write, reused, written } })
+        list.push({ ts, tokens: priceReply({ read: input + write, reused, written }, models[model], write) })
         result.set(ref[1], list)
       }
     }

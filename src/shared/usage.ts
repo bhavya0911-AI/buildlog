@@ -1,5 +1,8 @@
 /** Provider token counts for one reply or aggregate. */
 export interface TokenUse {
+  /** Import-time pricing coverage, retained in usage rows. */
+  costUsd?: number
+  pricedTokens?: number
   /** Uncached input plus cache creation. */
   read: number
   /** Output, including reported reasoning. */
@@ -9,7 +12,11 @@ export interface TokenUse {
 }
 
 export const NO_TOKENS: TokenUse = { read: 0, written: 0, reused: 0 }
-export const addTokens = (a: TokenUse, b: TokenUse): TokenUse => ({ read: a.read + b.read, written: a.written + b.written, reused: a.reused + b.reused })
+export function addTokens(a: TokenUse, b: TokenUse): TokenUse {
+  const sum = { read: a.read + b.read, written: a.written + b.written, reused: a.reused + b.reused }
+  const pricedTokens = (a.pricedTokens ?? 0) + (b.pricedTokens ?? 0)
+  return pricedTokens ? { ...sum, pricedTokens, costUsd: (a.costUsd ?? 0) + (b.costUsd ?? 0) } : sum
+}
 export const sumTokens = (list: (TokenUse | null)[]): TokenUse => list.reduce<TokenUse>((sum, one) => (one ? addTokens(sum, one) : sum), NO_TOKENS)
 /** What counts as used. */
 export const usedTokens = (t: TokenUse): number => t.read + t.reused + t.written

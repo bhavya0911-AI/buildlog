@@ -120,6 +120,9 @@ export class Store {
     this.db.exec(SCHEMA)
     // Added in version 30: which coding agent made each session.
     if (!(this.db.prepare('PRAGMA table_info(sessions)').all() as Row[]).some((c) => c.name === 'app')) this.db.exec("ALTER TABLE sessions ADD COLUMN app TEXT NOT NULL DEFAULT 'claude'")
+    const tokenColumns = (this.db.prepare('PRAGMA table_info(tokens)').all() as Row[]).map((c) => c.name)
+    if (!tokenColumns.includes('cost_usd')) this.db.exec('ALTER TABLE tokens ADD COLUMN cost_usd REAL')
+    if (!tokenColumns.includes('priced_tokens')) this.db.exec('ALTER TABLE tokens ADD COLUMN priced_tokens INTEGER')
     // Changed in version 37: Claude's reply got its own column. The old index is rebuilt from what is already here.
     const columns = this.db.prepare('PRAGMA table_info(search)').all() as Row[]
     if (columns.length && !columns.some((c) => c.name === 'reply')) this.db.exec('DROP TABLE search')
@@ -231,7 +234,7 @@ export class Store {
   private saveTokens(session: string, entry: string, agent: string, t: TokenUse): void {
     if (agent) this.sql('DELETE FROM tokens WHERE session = ? AND agent = ?').run(session, agent)
     else this.sql("DELETE FROM tokens WHERE session = ? AND entry = ? AND agent = ''").run(session, entry)
-    if (t.read || t.written || t.reused) this.sql('INSERT INTO tokens (session, entry, agent, read, written, reused) VALUES (?,?,?,?,?,?)').run(session, entry, agent, t.read, t.written, t.reused)
+    if (t.read || t.written || t.reused) this.sql('INSERT INTO tokens (session, entry, agent, read, written, reused, cost_usd, priced_tokens) VALUES (?,?,?,?,?,?,?,?)').run(session, entry, agent, t.read, t.written, t.reused, t.costUsd ?? null, t.pricedTokens ?? null)
   }
 
   private saveWork(session: string, entry: string, files: FileChange[], activities: Activity[], agent: string): void {
@@ -455,12 +458,16 @@ export class Store {
    * under the same ids. Those belong to the original, whose session is the older one.
    */
   usage(): UsageRow[] {
-    const rows = this.sql(`SELECT e.session, e.id, e.ts, SUM(t.read) read, SUM(t.written) written, SUM(t.reused) reused
+    const rows = this.sql(`SELECT e.session, e.id, e.ts, SUM(t.read) read, SUM(t.written) written, SUM(t.reused) reused, SUM(t.cost_usd) cost, SUM(t.priced_tokens) priced
       FROM tokens t JOIN entries e ON e.session = t.session AND e.id = t.entry JOIN sessions s ON s.id = e.session
       GROUP BY e.session, e.id ORDER BY s.started_at, s.fork_of IS NOT NULL, e.seq`).all() as Row[]
     const seen = new Map<string, UsageRow>()
     for (const r of rows) {
       const tokens: TokenUse = { read: r.read, written: r.written, reused: r.reused }
+      if (r.priced) {
+        tokens.costUsd = r.cost
+        tokens.pricedTokens = r.priced
+      }
       const first = seen.get(r.id)
       if (!first) seen.set(r.id, { sessionId: r.session, ts: r.ts, tokens })
       // Copied while Claude was still replying: the copy may hold more of it.

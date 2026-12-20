@@ -31,11 +31,11 @@ it('counts cached input and cache writes once, with thinking already inside outp
 it('replaces changed files, ignores unrelated journals and counts a sampled Codex response once', () => {
   const row = (ts: number) => [ts, 0, 0, 12, 50, 3, 8, 2, JSON.stringify(['codex', 'native', 'reply-' + ts])]
   const name = 'usage-scan-cache-v21.json'
-  const base = { version: 21, baseId: 'a' }
+  const base = { version: 21, baseId: 'a', models: ['claude-opus-5-5'] }
   save(name, { ...base, files: { rollout: { p: 'codex', r: [row(1)] }, sample: { p: 'codex', r: [row(3)] } } })
-  const delta = { ...base, files: { rollout: { p: 'codex', r: [row(2), row(3)] } } }
+  const delta = { ...base, models: ['gpt-6.3-astra'], files: { rollout: { p: 'codex', r: [row(2), row(3)] } } }
   writeFileSync(join(dir, name + '.changes'), [delta, { ...delta, baseId: 'b', files: { rollout: null } }].map((d) => JSON.stringify(d)).join('\n'))
-  expect(codexSamples(dir).get('native')).toEqual([2, 3].map((ts) => ({ ts, tokens: { read: 15, reused: 50, written: 8 } })))
+  expect(codexSamples(dir).get('native')).toEqual([2, 3].map((ts) => ({ ts, tokens: { read: 15, reused: 50, written: 8, pricedTokens: 73, costUsd: 466 / 1e6 } })))
 })
 
 it('falls back to session usage when T3 data is absent or incompatible', () => {

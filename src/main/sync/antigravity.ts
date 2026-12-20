@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Activity, ActivityKind, FileChange, Outcome } from '@shared/types'
+import { priceReply } from '../pricing'
 import { NO_TOKENS, addTokens, type TokenUse } from '@shared/usage'
 import { classifyCommand, describeResult, hasLastingEffect, isRoutine, isTemporaryPath } from '../transcript/commands'
 import { fromNewFile, fromReplacement, type PatchInfo } from '../transcript/patch'
@@ -204,8 +205,9 @@ export function parseConversation(id: string, text: string): ParsedConversation 
       // A helper's work has no request of its own: it is kept as one.
       entry ??= open(ts, '', 0)
       const tokens: TokenUse = { read: whole(record.input_tokens), written: whole(record.output_tokens), reused: whole(record.cache_read_tokens) }
-      entry.tokens = addTokens(entry.tokens, tokens)
-      total = addTokens(total, tokens)
+      const priced = priceReply(tokens, record.model)
+      entry.tokens = addTokens(entry.tokens, priced)
+      total = addTokens(total, priced)
       entry.replies++
       entry.endTs = Math.max(entry.endTs, ts)
       if (typeof record.model === 'string' && tokens.read + tokens.reused + tokens.written) meta.context = { used: tokens.read + tokens.reused + tokens.written, model: record.model, ts }
