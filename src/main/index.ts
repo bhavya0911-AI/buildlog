@@ -25,7 +25,7 @@ import { storyFileName, storyJson, storyMarkdown } from './story/export'
 import { StoryJobs } from './story/pipeline'
 import { findLiveSessions, findOpenSessions, findRoots } from './sync/discover'
 import type { WorkerRequest } from './sync/worker'
-import { chooseFile, chooseFolder, dataDir, handle, onQuit, openWindow, reveal, send, setLook, startSync, type Look } from './shell'
+import { chooseFile, chooseFolder, dataDir, handle, onQuit, onRefreshLimits, openWindow, reveal, send, setLook, showLimits, startSync, type Look } from './shell'
 
 let store: Store
 let post: (message: WorkerRequest) => void = () => {}
@@ -425,6 +425,20 @@ function learnLimits(next: ProviderLimits): void {
   store.saveProviderLimits(next)
   send('provider-limits', next)
   if (next.claude) send('plan-limits', next.claude)
+  showLimits(store.providerLimits())
+}
+
+/** The menu bar shows the limits while the window is closed too, so they are asked for every few minutes. */
+const LIMITS_EVERY = 5 * 60_000
+function keepLimitsFresh(alive: () => boolean): void {
+  showLimits(store.providerLimits())
+  onRefreshLimits(() => limits.refresh(true))
+  const tick = () => {
+    if (!alive()) return
+    limits.refresh()
+    setTimeout(tick, LIMITS_EVERY)
+  }
+  tick()
 }
 
 async function start(): Promise<void> {
@@ -456,6 +470,7 @@ async function start(): Promise<void> {
     store.close()
   })
   openWindow(look(store.settings().theme))
+  keepLimitsFresh(() => open)
   startWorker()
   // Ask Claude Code itself where it keeps its data, in case CLAUDE_CONFIG_DIR is only set in the shell.
   const { configDir } = await claudeConnection()

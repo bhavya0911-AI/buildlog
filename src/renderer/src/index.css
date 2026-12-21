@@ -147,8 +147,8 @@
   --tone-ship: oklch(0.51 0.11 160);
   --tone-quiet: oklch(0.55 0.01 255);
   --provider-claude: #d97757;
-  --provider-antigravity: #4285f4;
-  --provider-chatgpt: #047857;
+  --provider-chatgpt: #4285f4;
+  --provider-antigravity: #047857;
   --provider-other: #8b5cf6;
   --ring-track-opacity: 0.2;
   --sidebar: oklch(0.977 0.002 255);
@@ -194,8 +194,8 @@
   --tone-ship: oklch(0.77 0.1 160);
   --tone-quiet: oklch(0.66 0.01 258);
   --provider-claude: #e08263;
-  --provider-antigravity: #6098f7;
-  --provider-chatgpt: #34d399;
+  --provider-chatgpt: #6098f7;
+  --provider-antigravity: #34d399;
   --provider-other: #a78bfa;
   --ring-track-opacity: 0.2;
   --sidebar: oklch(0.18 0.005 260);
