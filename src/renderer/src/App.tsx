@@ -1,6 +1,7 @@
 import type { SessionApp } from '@shared/types'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { flushSync } from 'react-dom'
+import { EnabledProviders, ProviderSetup } from '@/components/providers'
 import { SidebarInset, SidebarProvider, useSidebar } from '@/components/ui/sidebar'
 import { toast, Toaster } from '@/components/ui/toast'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -29,8 +30,11 @@ const SearchPalette = lazy(() => import('@/components/search-palette').then((m) 
 const Dials = __DIALKIT__ ? lazy(() => import('@/dev/dials')) : null
 
 export function App() {
-  const { projects, error, arrange, rename: saveName } = useProjects()
+  const { settings, update, addRoot, remember } = useSettings()
+  const enabled = settings?.enabledProviders
+  const { projects: raw, error, arrange, rename: saveName } = useProjects()
   const { plans, error: plansError } = usePlans()
+  const projects = useMemo(() => raw && raw.map(p => ({ ...p, sessions: p.sessions.filter(s => enabled?.includes(s.agent)) })).filter(p => p.sessions.length), [raw, enabled])
   const apps = useMemo(() => new Set((projects ?? []).flatMap((p) => p.sessions.map((s) => s.agent))), [projects])
   const [picked, setPicked] = useState<SessionApp | 'all'>(() => (getPref('sidebar-app') as SessionApp | null) ?? 'all')
   const app = apps.size > 1 && apps.has(picked as SessionApp) ? picked : 'all'
@@ -40,7 +44,6 @@ export function App() {
   }
   const shown = useMemo(() => (app === 'all' || !projects ? projects : projects.map((p) => ({ ...p, sessions: p.sessions.filter((s) => s.agent === app) })).filter((p) => p.sessions.length)), [projects, app])
   const sync = useSyncStatus()
-  const { settings, update, addRoot, remember } = useSettings()
   const { status: claude, check } = useClaude()
   const [homePage, setHomePage] = useState<'plans' | 'sessions' | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
@@ -170,20 +173,22 @@ export function App() {
   }, [session, project])
 
   return (
+    <EnabledProviders.Provider value={enabled ?? []}>
+    {settings && !enabled && <ProviderSetup projects={raw} onSave={enabledProviders => void update({ enabledProviders })} />}
     <TooltipProvider delay={450}>
       <SidebarProvider className="h-svh min-h-0" style={{ '--sidebar-width': `${sidebar.width}px` } as React.CSSProperties}>
         <SidebarEdge panel={sidebar} />
-        <AppSidebar shown={shown} apps={apps} app={app} pick={pick} usage={usage} onUsage={() => setUsage(true)} projects={projects} activeSession={usage || starting ? null : (session?.id ?? null)} activeProject={usage || starting ? null : (project?.id ?? null)} plansActive={!usage && !starting && !session && !project && effectiveHome === 'plans'} planTasksCount={planTasksCount} home={!usage && !starting && !session && !project && effectiveHome === 'sessions'} starting={!usage && starting !== null} onNew={() => { setUsage(false); setStarting({ project: session?.projectId ?? project?.id ?? null, folder: project?.path }) }} sync={sync} onPlans={() => { setUsage(false); setStarting(null); setSessionId(null); setProjectId(null); setHomePage('plans') }} onHome={() => { setUsage(false); setStarting(null); setSessionId(null); setProjectId(null); setHomePage('sessions') }} onOpen={open} onOpenProject={openProject} onArrange={move} onRename={setRenaming} onDelete={setDeleting} onSearch={() => setSearching(true)} onSettings={() => setConfiguring(true)} />
+        <AppSidebar shown={shown} apps={apps} app={app} pick={pick} usage={usage} onUsage={() => setUsage(true)} projects={projects} activeSession={usage || starting ? null : (session?.id ?? null)} activeProject={usage || starting ? null : (project?.id ?? null)} plansActive={!usage && !starting && !session && !project && effectiveHome === 'plans'} planTasksCount={planTasksCount} home={!usage && !starting && !session && !project && effectiveHome === 'sessions'} starting={!usage && starting !== null} onNew={() => { setUsage(false); setStarting({ project: session?.projectId ?? project?.id ?? null, folder: project?.path }) }} sync={sync} onPlans={() => { setUsage(false); setStarting(null); setSessionId(null); setProjectId(null); setHomePage('plans') }} onHome={() => { setUsage(false); setStarting(null); setSessionId(null); setProjectId(null); setHomePage('sessions') }} onOpen={open} onOpenProject={openProject} onArrange={move} onRename={setRenaming} onDelete={target => setDeleting('project' in target ? { project: raw?.find(p => p.id === target.project.id) ?? target.project } : target)} onSearch={() => setSearching(true)} onSettings={() => setConfiguring(true)} />
         <SidebarInset className="h-svh min-w-0 overflow-hidden">
           <ErrorBoundary resetKey={usage ? 'usage' : starting ? 'new' : session ? `s:${session.id}` : project ? `p:${project.id}` : (effectiveHome ?? 'loading')}>
             <Suspense>{usage ? (
               <UsagePage projects={projects} onOpen={(id) => open(id)} />
             ) : starting && projects && settings ? (
-              <NewSession projects={projects} projectId={starting.project} initialFolder={starting.folder} initialDraft={starting.draft} claude={claude} options={settings.chat} models={settings.chatModels} settings={settings} onOptions={(chat) => remember({ chat })} onCheckClaude={() => void check(true)} onStarted={(id) => open(id)} />
+              !enabled?.length ? <div className="p-8"><button onClick={() => setConfiguring(true)}>Choose a provider in Settings</button></div> : <NewSession projects={projects} projectId={starting.project} initialFolder={starting.folder} initialDraft={starting.draft} claude={claude} options={settings.chat} models={settings.chatModels} settings={settings} onOptions={(chat) => remember({ chat })} onCheckClaude={() => void check(true)} onStarted={(id) => open(id)} />
             ) : session ? (
               <SessionView key={session.id} onUsage={() => setUsage(true)} session={session} parentTitle={session.forkedFrom ? (sessions.get(session.forkedFrom)?.title ?? null) : null} jump={jump} claude={claude} startOn={startOn} settings={settings} onChatOptions={(chat) => remember({ chat })} onCheckClaude={() => void check(true)} onOpenSession={open} onOpenProject={() => openProject(session.projectId)} />
             ) : project ? (
-              <ProjectView key={project.id} project={project} tab={projectTab} onTab={setProjectTab} claude={claude} onCheckClaude={() => void check(true)} onNew={() => setStarting({ project: project.id, folder: project.path })} onOpen={open} />
+              <ProjectView key={JSON.stringify([project.id, enabled])} project={project} tab={projectTab} onTab={setProjectTab} claude={claude} onCheckClaude={() => void check(true)} onNew={() => setStarting({ project: project.id, folder: project.path })} onOpen={open} />
             ) : effectiveHome === 'plans' ? (
               <PlansPage plans={plans} error={plansError} projects={projects} onOpenProjectPlan={(id) => openProject(id, 'plan')} onStartWithPlan={({ projectId: id, folder, draft }) => { setUsage(false); setSessionId(null); setProjectId(null); setStarting({ project: id, folder, draft }) }} />
             ) : effectiveHome === 'sessions' ? (
@@ -199,6 +204,7 @@ export function App() {
       <Toaster />
       {Dials && <Suspense><Dials /></Suspense>}
     </TooltipProvider>
+    </EnabledProviders.Provider>
   )
 }
 

@@ -1,8 +1,10 @@
+import { useEnabledProviders } from '@/components/providers'
 import { AppLogo } from '@/components/app-logo'
 import { useProviderLimits } from '@/hooks/use-usage'
 import { ago, dayKey, duration, percent, time, weekday } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { AGENTS, AGENT_NAMES, type AgentId } from '@shared/chat'
+import { useState } from 'react'
+import { AGENT_NAMES, type AgentId } from '@shared/chat'
 import type { PlanLimit, PlanLimits } from '@shared/usage'
 
 /** From here on it is worth a warning. */
@@ -68,6 +70,9 @@ function ProviderBlock({ id, limits }: { id: AgentId; limits: PlanLimits | undef
 
 export function PlanLimitsSection({ className, agent }: { className?: string; agent?: AgentId }) {
   const all = useProviderLimits()
+  const enabled = useEnabledProviders()
+  const [expanded, setExpanded] = useState(false)
+  if (!enabled.length || (agent && !enabled.includes(agent))) return null
   if (agent) {
     const limits = all[agent] ?? null
     return (
@@ -80,10 +85,22 @@ export function PlanLimitsSection({ className, agent }: { className?: string; ag
   }
   return (
     <section className={cn('flex flex-col gap-4', className)}>
-      <h2 className="font-medium">Plan limits</h2>
-      <div className="flex flex-col gap-5">
-        {AGENTS.map((id) => <ProviderBlock key={id} id={id} limits={all[id]} />)}
+      <div className="flex items-center justify-between">
+        <h2 className="font-medium">Plan limits</h2>
+        <button className="text-xs text-muted-foreground hover:underline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? 'Brief' : 'Details'}</button>
       </div>
+      {!expanded ? <div className="grid grid-cols-[1fr_auto_auto] items-center gap-x-3 gap-y-2 text-xs tabular-nums">
+        <span>Used</span><span>5 hours</span><span>Week</span>
+        {enabled.map(id => <div key={id} className="contents">
+          <span className="flex items-center gap-1"><AppLogo app={id} />{AGENT_NAMES[id]}</span>
+          {['five_hour', 'seven_day'].map(key => {
+            const limit = all[id]?.limits.find(l => l.id === key)
+            return <span className="text-right" key={key}>{limit && (!limit.resets || limit.resets > Date.now()) ? percent(limit.used) : '—'}</span>
+          })}
+        </div>)}
+      </div> : <div className="flex max-h-80 flex-col gap-5 overflow-y-auto">
+        {enabled.map((id) => <ProviderBlock key={id} id={id} limits={all[id]} />)}
+      </div>}
     </section>
   )
 }

@@ -70,11 +70,11 @@ export function Home({ filter, projects, error, sync, syncing, onSync, onOpen, o
             <Empty className="min-h-[60vh]">
               <EmptyHeader>
                 <EmptyMedia variant="icon"><FolderSearchIcon /></EmptyMedia>
-                <EmptyTitle>{sync?.roots.some((r) => r.exists) ? 'No sessions yet' : 'Claude Code data not found'}</EmptyTitle>
+                <EmptyTitle>{sync?.roots.some((r) => r.exists) ? 'No sessions yet' : 'Session data not found'}</EmptyTitle>
                 <EmptyDescription>
                   {sync?.roots.some((r) => r.exists)
-                    ? 'Start a Claude Code session in any project. It will show up here within a few seconds.'
-                    : `Buildlog looked in ${sync?.roots.map((r) => r.path).join(' and ') || '~/.claude'}. If Claude Code keeps its data somewhere else, choose that folder.`}
+                    ? 'Start a session in any project. It will show up here within a few seconds.'
+                    : 'Choose a data folder or add a provider in Settings.'}
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent>

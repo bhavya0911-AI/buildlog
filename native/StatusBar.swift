@@ -18,6 +18,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
   private static let bold = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold)
 
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+  private var active: [Provider] = []
   private var known: [String: (at: Date?, limits: [String: Limit])] = [:]
   private var timer: Timer?
   private let open: () -> Void
@@ -38,6 +39,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
 
   /// `ProviderLimits` from src/shared/usage.ts: times are in milliseconds.
   func update(_ all: [String: Any]) {
+    active = Self.providers.filter { all.keys.contains($0.id) }
     known = [:]
     for (id, value) in all {
       guard let one = value as? [String: Any], let list = one["limits"] as? [[String: Any]] else { continue }
@@ -63,7 +65,9 @@ final class StatusBar: NSObject, NSMenuDelegate {
   // MARK: The icon
 
   private func draw() {
-    let values = Self.providers.map { p in (p, used(p.id, "five_hour"), used(p.id, "seven_day")) }
+    item.isVisible = !active.isEmpty
+    guard !active.isEmpty else { return }
+    let values = active.map { p in (p, used(p.id, "five_hour"), used(p.id, "seven_day")) }
     let gap: CGFloat = 3, space: CGFloat = 7
     let texts = values.map { _, hours, _ in Self.percent(hours).replacingOccurrences(of: "%", with: "") }
     let widths = zip(values, texts).map { value, text in
@@ -93,7 +97,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
       return true
     }
     item.button?.image = image
-    item.button?.toolTip = Self.providers.map { p in "\(p.name): 5 hours \(Self.percent(used(p.id, "five_hour"))), week \(Self.percent(used(p.id, "seven_day")))" }.joined(separator: "\n")
+    item.button?.toolTip = active.map { p in "\(p.name): 5 hours \(Self.percent(used(p.id, "five_hour"))), week \(Self.percent(used(p.id, "seven_day")))" }.joined(separator: "\n")
     item.button?.setAccessibilityLabel("Plan limits used. " + (item.button?.toolTip ?? ""))
   }
 
@@ -117,7 +121,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
 
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
-    for (i, provider) in Self.providers.enumerated() {
+    for (i, provider) in active.enumerated() {
       if i > 0 { menu.addItem(.separator()) }
       let title = NSMenuItem(title: provider.name, action: nil, keyEquivalent: "")
       title.attributedTitle = NSAttributedString(string: provider.name, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])

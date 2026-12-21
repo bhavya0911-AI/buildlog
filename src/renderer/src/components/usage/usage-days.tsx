@@ -17,7 +17,7 @@ export function Days({ rows, days, unit = 'day', aggregate = false, provider = (
   const series = (hourly ? providerHours : providerDays)(rows, days, provider).map((s) => ({
     ...s, color: SERIES_COLOR[s.id] ?? 'var(--provider-other)',
   }))
-  const step = axisStep(Math.max(...series.flatMap((s) => s.values)))
+  const step = axisStep(Math.max(0, ...series.flatMap((s) => s.values)))
   const showTick = (i: number) => (hourly ? i % 4 === 0 : (days.length - 1 - i) % (days.length <= 7 ? 1 : Math.ceil(days.length / 5)) === 0)
   return (
     <div className="mt-5 grid grid-cols-[minmax(0,1fr)_2.75rem]">

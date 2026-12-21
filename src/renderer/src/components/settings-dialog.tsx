@@ -25,6 +25,7 @@ interface SettingsDialogProps {
 export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRoot, sync, claude, onCheckClaude }: SettingsDialogProps) {
   const [info, setInfo] = useState<DataInfo | null>(null)
   const [providers, setProviders] = useState<Partial<Record<'antigravity' | 'chatgpt', ProviderStatus | null>>>({})
+  const [adding, setAdding] = useState(false)
   const [connecting, setConnecting] = useState<'antigravity' | 'chatgpt' | null>(null)
   const checkProviders = () => {
     setProviders({ antigravity: null, chatgpt: null })
@@ -36,6 +37,10 @@ export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRo
     try {
       const next = await window.buildlog.connectProvider(agent)
       setProviders((p) => ({ ...p, [agent]: next }))
+      if (next.state === 'ready' && !enabled.includes(agent)) {
+        onUpdate({ enabledProviders: [...enabled, agent] })
+        setAdding(false)
+      }
     } catch (e) {
       setProviders((p) => ({ ...p, [agent]: { agent, state: 'error', message: e instanceof Error ? e.message : 'Sign in failed.' } }))
     } finally {
@@ -45,6 +50,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRo
   useEffect(() => {
     if (open) {
       void window.buildlog.getDataInfo().then(setInfo)
+      setAdding(false)
       checkProviders()
     }
   }, [open])
@@ -59,12 +65,20 @@ export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRo
     }
   }
   if (!settings) return null
+  const enabled = settings.enabledProviders ?? []
+  const toggle = (id: SessionApp) => {
+    const active = enabled.includes(id)
+    return <Button variant="outline" size="sm" disabled={!!connecting} onClick={() => {
+      onUpdate({ enabledProviders: active ? enabled.filter(x => x !== id) : [...enabled, id] })
+      setAdding(false)
+    }}>{active ? 'Remove' : 'Add'}</Button>
+  }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[86vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
         <DialogHeader className="px-5 pt-5 pb-4">
           <DialogTitle>Settings</DialogTitle>
-          <DialogDescription className="sr-only">Appearance, syncing, Claude connection and data.</DialogDescription>
+          <DialogDescription className="sr-only">Appearance, syncing, provider connections and data.</DialogDescription>
         </DialogHeader>
         <Separator />
         {/* The fade at the bottom stands in for a scrollbar, and goes away at the end. */}
@@ -111,7 +125,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRo
                 <Button variant="ghost" size="xs" onClick={onAddRoot}><FolderPlusIcon data-icon="inline-start" />Add folder</Button>
               </div>
               <ul className="rounded-lg border">
-                {sync?.roots.map((root) => {
+                {sync?.roots.filter(root => root.source === 'Added by you' || (root.exists && (root.source === 'T3 Code' || enabled.includes(root.source.startsWith('Antigravity') ? 'antigravity' : 'claude')))).map((root) => {
                   const mine = settings.extraRoots.find((r) => r === root.path || r === `${root.path}/projects`)
                   return (
                     <li key={root.path} className="flex items-center gap-2 border-b px-2.5 py-2 last:border-b-0">
@@ -123,13 +137,17 @@ export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRo
                   )
                 })}
               </ul>
-              {sync?.roots.some((root) => root.source === 'T3 Code') && <p className="text-xs text-muted-foreground">T3 Code syncs Antigravity and ChatGPT (Codex) conversations. Continue them in T3 Code.</p>}
+              {sync?.roots.some((root) => root.exists && root.source === 'T3 Code') && <p className="text-xs text-muted-foreground">Continue imported T3 Code conversations in T3 Code.</p>}
               {!!sync?.errors.length && <p className="text-sm text-destructive">{sync.errors[0]}</p>}
             </FieldSet>
           </Group>
           <Separator />
           <Group>
-            <Field orientation="horizontal">
+            <div className="flex items-center justify-between"><h3 className="font-medium">Providers</h3>
+              {enabled.length < 3 && <Button size="sm" variant="outline" onClick={() => setAdding(!adding)}>{adding ? 'Done' : 'Add provider'}</Button>}
+            </div>
+            <p className="text-xs text-muted-foreground">Removing a provider hides its sessions and usage without deleting data or signing out.</p>
+            {(adding || enabled.includes('claude')) && <Field orientation="horizontal">
               <FieldContent>
                 <FieldLabel>Claude Code</FieldLabel>
                 <FieldDescription>
@@ -137,8 +155,9 @@ export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRo
                 </FieldDescription>
               </FieldContent>
               <Button variant="outline" size="sm" onClick={onCheckClaude} disabled={!claude}>{claude ? <RefreshCwIcon data-icon="inline-start" /> : <Spinner data-icon="inline-start" />}Check again</Button>
-            </Field>
-            {(['antigravity', 'chatgpt'] as const).map((agent: Exclude<SessionApp, 'claude'>) => {
+              {toggle('claude')}
+            </Field>}
+            {(['antigravity', 'chatgpt'] as const).filter(id => adding || enabled.includes(id)).map((agent: Exclude<SessionApp, 'claude'>) => {
               const status = providers[agent]
               const label = agent === 'antigravity' ? 'Antigravity' : 'ChatGPT (Codex)'
               const busy = connecting === agent
@@ -163,6 +182,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRo
                     }} disabled={!status || busy}>
                       {status ? <RefreshCwIcon data-icon="inline-start" /> : <Spinner data-icon="inline-start" />}Check again
                     </Button>
+                    {toggle(agent)}
                   </div>
                 </Field>
               )
@@ -185,7 +205,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRo
               <Field orientation="horizontal">
                 <FieldContent>
                   <FieldLabel>Deleted sessions</FieldLabel>
-                  <FieldDescription>{count(info.deletedCount, 'session')} you deleted {info.deletedCount === 1 ? 'is' : 'are'} left out when syncing. Bring back reads all of them again, as far as Claude Code still has them. Plans, stories, documentation and answers stay gone.</FieldDescription>
+                  <FieldDescription>{count(info.deletedCount, 'session')} you deleted {info.deletedCount === 1 ? 'is' : 'are'} left out when syncing. Bring back reads all of them again, if the source still has them. Plans, stories, documentation and answers stay gone.</FieldDescription>
                 </FieldContent>
                 <Button variant="outline" size="sm" onClick={() => void restore()} disabled={restoring}>{restoring && <Spinner data-icon="inline-start" />}Bring back</Button>
               </Field>

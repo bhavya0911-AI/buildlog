@@ -280,7 +280,7 @@ function SyncDot({ sync }: { sync: SyncStatus | null }) {
   if (!sync) return null
   const busy = sync.phase !== 'idle'
   const found = sync.roots.some((r) => r.exists)
-  const text = sync.progress && sync.progress.total > 1 ? `Reading session ${Math.min(sync.progress.done + 1, sync.progress.total)} of ${sync.progress.total}` : busy ? 'Syncing' : !found ? 'Claude Code data not found' : sync.mode === 'watching' ? 'Watching for changes' : `Last checked ${sync.lastScanAt ? ago(sync.lastScanAt) : 'never'}`
+  const text = sync.progress && sync.progress.total > 1 ? `Reading session ${Math.min(sync.progress.done + 1, sync.progress.total)} of ${sync.progress.total}` : busy ? 'Syncing' : !found ? 'Session data not found' : sync.mode === 'watching' ? 'Watching for changes' : `Last checked ${sync.lastScanAt ? ago(sync.lastScanAt) : 'never'}`
   return (
     <span role="status" title={text} className="flex size-4 shrink-0 items-center justify-center">
       {busy ? <Spinner className="size-3 text-subtle" /> : <span aria-hidden className={cn('size-1.5 rounded-full', found ? 'bg-tone-ship' : 'bg-tone-fix')} />}

@@ -157,6 +157,11 @@ describe('the Usage page', () => {
     expect(perSession([row('a', 1, 10), row('b', 2, 30), row('a', 3, 10)]).map((s) => [s.sessionId, s.requests, s.tokens.read])).toEqual([['a', 2, 20], ['b', 1, 30]])
   })
 
+  it('omits unused providers from usage legends', () => {
+    expect(providerDays([row('codex', 1, 10)], [1], id => id).map(s => s.id)).toEqual(['chatgpt'])
+    expect(providerDays([], [1], id => id)).toEqual([])
+  })
+
   it('separates daily provider totals and treats Codex as ChatGPT', () => {
     const rows = [row('codex', 1, 10), row('chatgpt', 1, 20), row('antigravity', 2, 5), row('claude', 1, 4)]
     expect(providerDays(rows, [1, 2], (id) => id).map((s) => s.values)).toEqual([[9, 0], [0, 10], [40, 0]])

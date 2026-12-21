@@ -48,16 +48,23 @@ export function t3Summary(dir: string): T3Summary | null {
     const cache = JSON.parse(readFileSync(join(dir, 'usage-summary-cache-v1.json'), 'utf8'))
     if (cache.version !== 1 || !Array.isArray(cache.entries)) return null
     const entries = [...cache.entries].sort((a, b) => readAt(b) - readAt(a))
-    for (const entry of entries) {
+    let result: T3Summary | undefined
+    snapshots: for (const entry of entries) {
       const s = entry.summary
-      const [, , , interval, filter] = JSON.parse(entry.key)
+      let key
+      try { key = JSON.parse(entry.key) } catch { continue }
+      if (!Array.isArray(key)) continue
+      const [, , , interval, filter] = key
       if (interval !== 'day' || filter != null || !s || !Array.isArray(s.buckets) ||
         !day(s.sinceDay) || !day(s.untilDay) || s.sinceDay > s.untilDay || typeof s.timeZone !== 'string' || !Number.isFinite(Date.parse(s.readAt))) continue
+      // Extend the freshest snapshot only with contiguous earlier days in its own time zone.
+      if (result && (s.timeZone !== result.zone || s.sinceDay >= result.since ||
+        Date.parse(s.untilDay) + 86_400_000 < Date.parse(result.since))) continue
       const buckets: T3Bucket[] = []
       for (const b of s.buckets) {
-        const t = b.totals
-        if (!day(b.day) || typeof b.provider !== 'string' || typeof b.model !== 'string' || !t ||
-          ![t.uncachedInputTokens, t.cachedInputTokens, t.cacheCreationTokens, t.outputTokens].every(count)) return null
+        const t = b?.totals
+        if (!day(b?.day) || typeof b.provider !== 'string' || typeof b.model !== 'string' || !t ||
+          ![t.uncachedInputTokens, t.cachedInputTokens, t.cacheCreationTokens, t.outputTokens].every(count)) continue snapshots
         buckets.push({
           day: b.day, provider: b.provider, model: b.model,
           tokens: { read: t.uncachedInputTokens + t.cacheCreationTokens, reused: t.cachedInputTokens, written: t.outputTokens },
@@ -65,9 +72,16 @@ export function t3Summary(dir: string): T3Summary | null {
           cost: amount(b.costUsd), savings: amount(b.cacheSavingsUsd), partial: b.unpricedRecords > 0,
         })
       }
+      if (result) {
+        const cutoff = result.since
+        result.buckets = [...buckets.filter(b => b.day < cutoff && b.day >= s.sinceDay && b.day <= s.untilDay), ...result.buckets]
+        result.since = s.sinceDay
+        continue
+      }
       const dayHours = t3DayHours(dir, s.untilDay, s.timeZone)
-      return { since: s.sinceDay, until: s.untilDay, at: Date.parse(s.readAt), zone: s.timeZone, buckets, ...(dayHours.length && { dayHours }) }
+      result = { since: s.sinceDay, until: s.untilDay, at: Date.parse(s.readAt), zone: s.timeZone, buckets, ...(dayHours.length && { dayHours }) }
     }
+    return result ?? null
   } catch { /* T3 is absent, replacing the cache, or using another format. */ }
   return null
 }

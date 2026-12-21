@@ -15,6 +15,7 @@ import { withChats } from './chat/pending'
 import { sessionCwd } from './chat/where'
 import { CHAT_MODES, IMAGE_COUNT, IMAGE_LIMIT, IMAGE_TYPES, type ChatAnswer, type ChatImage, type ChatOptions } from '@shared/chat'
 import { LimitReader } from './limits'
+import { AGENTS } from '@shared/chat'
 import { mergeLimits, type ProviderLimits } from '@shared/usage'
 import { t3Summary } from './t3-usage'
 import { projectTimeline } from './project-timeline'
@@ -85,14 +86,19 @@ function session(id: unknown): SessionSummary {
   return found
 }
 
+function visibleProject(p: ProjectSummary, enabled = store.settings().enabledProviders): ProjectSummary {
+  return enabled ? { ...p, sessions: p.sessions.filter(s => enabled.includes(s.agent)) } : p
+}
+
 function project(id: unknown): ProjectSummary {
   const found = chats.starting().length ? allProjects().find((p) => p.id === id) : store.projects(liveSessions(), undefined, String(id))[0]
   if (!found) throw new Error('That project is not in Buildlog any more.')
-  return found
+  return visibleProject(found)
 }
 /** For stories, which also look at what other projects did here. */
 function withAll(id: unknown): [ProjectSummary, ProjectSummary[]] {
-  const all = allProjects()
+  const enabled = store.settings().enabledProviders ?? []
+  const all = allProjects().map(p => visibleProject(p, enabled))
   const found = all.find((p) => p.id === id)
   if (!found) throw new Error('That project is not in Buildlog any more.')
   return [found, all]
@@ -170,7 +176,7 @@ function registerIpc(): void {
   handle('usage', () => store.usage())
   handle('plan-limits', () => store.limits())
   handle('provider-limits', () => {
-    limits.refresh()
+    limits.refresh(false, store.settings().enabledProviders ?? [])
     return store.providerLimits()
   })
   handle('search', (query) => store.search(String(query)))
@@ -192,12 +198,17 @@ function registerIpc(): void {
   })
   handle('update-settings', (patch: Partial<Settings>) => {
     const clean: Partial<Settings> = {}
+    if (Array.isArray(patch.enabledProviders)) clean.enabledProviders = AGENTS.filter(id => patch.enabledProviders!.includes(id))
     if (patch.theme && THEMES.includes(patch.theme)) clean.theme = patch.theme
     if (patch.startPage === 'plans' || patch.startPage === 'sessions') clean.startPage = patch.startPage
     if (typeof patch.summary === 'boolean') clean.summary = patch.summary
     if (typeof patch.autoSync === 'boolean') clean.autoSync = patch.autoSync
     if (Array.isArray(patch.extraRoots)) clean.extraRoots = patch.extraRoots.filter((r) => typeof r === 'string')
     const next = store.saveSettings(clean)
+    if (clean.enabledProviders) {
+      updateMenuLimits()
+      limits.refresh(true, clean.enabledProviders)
+    }
     if (clean.theme) setLook(look(clean.theme))
     if (clean.autoSync !== undefined || clean.extraRoots) post({ type: 'configure', options: { autoSync: next.autoSync, extraRoots: next.extraRoots } })
     return next
@@ -234,7 +245,7 @@ function registerIpc(): void {
   handle('provider-status', (agent) => providerStatus(agent))
   handle('connect-provider', async (agent) => {
     const status = await connectProvider(agent)
-    if (status.state === 'ready') limits.refresh(true)
+    if (status.state === 'ready') limits.refresh(true, store.settings().enabledProviders ?? [])
     return status
   })
   handle('provider-models', async (agent) => {
@@ -421,21 +432,26 @@ const look = (theme: Theme): Look => ({
   lights: isPanelTheme(theme) ? { x: 26, y: 28 } : { x: 16, y: 18 }, prefs: store.prefs(),
 })
 
+function updateMenuLimits() {
+  const limits = store.providerLimits()
+  showLimits(Object.fromEntries((store.settings().enabledProviders ?? []).map(id => [id, limits[id] ?? null])))
+}
+
 function learnLimits(next: ProviderLimits): void {
   store.saveProviderLimits(next)
   send('provider-limits', next)
   if (next.claude) send('plan-limits', next.claude)
-  showLimits(store.providerLimits())
+  updateMenuLimits()
 }
 
 /** The menu bar shows the limits while the window is closed too, so they are asked for every few minutes. */
 const LIMITS_EVERY = 5 * 60_000
 function keepLimitsFresh(alive: () => boolean): void {
-  showLimits(store.providerLimits())
-  onRefreshLimits(() => limits.refresh(true))
+  updateMenuLimits()
+  onRefreshLimits(() => limits.refresh(true, store.settings().enabledProviders ?? []))
   const tick = () => {
     if (!alive()) return
-    limits.refresh()
+    limits.refresh(false, store.settings().enabledProviders ?? [])
     setTimeout(tick, LIMITS_EVERY)
   }
   tick()

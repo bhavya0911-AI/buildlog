@@ -60,7 +60,7 @@ export function providerBuckets(rows: UsageRow[], starts: number[], provider: (i
     groups.get(id)!.push(row)
   }
   const bucket = hourly ? perHour : perDay
-  return [...groups].map(([id, data]) => ({
+  return [...groups].filter(([, data]) => data.length > 0).map(([id, data]) => ({
     id,
     name: AGENT_NAMES[id as keyof typeof AGENT_NAMES] ?? id,
     values: bucket(data, starts).map((d) => usedTokens(d.tokens)),

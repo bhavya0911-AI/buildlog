@@ -68,7 +68,7 @@ function Tiles({ facts, files, onTrouble }: LookProps) {
           <Dial at={facts.to} />
         </Tile>
         <div className="flex min-h-0 flex-1 gap-2">
-          <Tile className="hidden rounded-full bg-tone-look px-3 @lg:flex" title="Time Claude spent on your requests"><Big>{roughTime(facts.worked)}</Big></Tile>
+          <Tile className="hidden rounded-full bg-tone-look px-3 @lg:flex" title="Time spent on your requests"><Big>{roughTime(facts.worked)}</Big></Tile>
           {facts.errors ? (
             <button type="button" onClick={onTrouble} title="Show the request" aria-label={`${errorText(facts.errors)}. Show the request.`} className={cn(TILE, DARK, 'px-3 outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.98]')}>{errors}</button>
           ) : (

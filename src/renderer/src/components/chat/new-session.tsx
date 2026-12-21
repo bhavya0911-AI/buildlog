@@ -10,7 +10,7 @@ import { planPicks } from '@shared/plan'
 import { AppLogo } from '@/components/app-logo'
 import { useProvider } from '@/hooks/use-provider'
 import { setPref } from '@/lib/prefs'
-import { AGENTS, AGENT_NAMES, type AgentId } from '@shared/chat'
+import { AGENT_NAMES, type AgentId } from '@shared/chat'
 import type { ChatImage, ChatModel, ChatOptions } from '@shared/chat'
 import { NO_PROJECT, type ClaudeStatus, type ProjectSummary, type Settings } from '@shared/types'
 
@@ -33,7 +33,9 @@ interface NewSessionProps {
 
 export function NewSession({ projects, projectId, initialFolder, initialDraft, claude, options, models, settings, onOptions, onCheckClaude, onStarted }: NewSessionProps) {
   const real = projects.filter((p) => p.id !== NO_PROJECT)
-  const [agent, setAgent] = useState<AgentId>('claude')
+  const enabled = settings.enabledProviders!
+  const [pickedAgent, setAgent] = useState<AgentId>(enabled[0]!)
+  const agent = enabled.includes(pickedAgent) ? pickedAgent : enabled[0]!
   const [starting, setStarting] = useState(false)
   const provider = useProvider(agent, undefined, settings.providerOptions?.[agent], settings.providerModelsCache?.[agent])
   const isClaude = agent === 'claude'
@@ -107,7 +109,7 @@ export function NewSession({ projects, projectId, initialFolder, initialDraft, c
             </DropdownMenu>
           </h2>
           <div role="group" aria-label="Provider" className="mb-3 flex flex-wrap gap-1">
-            {AGENTS.map((id) => <Button key={id} disabled={starting} size="sm" variant={agent === id ? 'secondary' : 'ghost'} aria-pressed={agent === id} onClick={() => setAgent(id)}><AppLogo app={id} />{AGENT_NAMES[id]}</Button>)}
+            {enabled.map((id) => <Button key={id} disabled={starting} size="sm" variant={agent === id ? 'secondary' : 'ghost'} aria-pressed={agent === id} onClick={() => setAgent(id)}><AppLogo app={id} />{AGENT_NAMES[id]}</Button>)}
           </div>
           {starting || provider.loading ? (
             <p role="status" className="text-sm text-muted-foreground">{starting ? 'Starting ' + name + '…' : 'Connecting to ' + name + '…'}</p>

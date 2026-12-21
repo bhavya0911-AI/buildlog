@@ -48,7 +48,7 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
   const { rows, error } = useUsage()
   const [span, setSpan] = useState('30')
   const [picked, setPicked] = useState('all')
-  const [app, setApp] = useState<SessionApp | 'all'>('all')
+  const [pickedApp, setApp] = useState<SessionApp | 'all'>('all')
   const project = projects?.find((p) => p.id === picked) ?? null
   const sessions = useMemo(() => new Map((projects ?? []).flatMap((p) => p.sessions).map((s) => [s.id, s])), [projects])
   const days = lastDays(Number(span))
@@ -56,6 +56,7 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
   const hours = useMemo(() => (hourly ? lastHours(days[0]!) : days), [hourly, days])
   const from = days[0]!
   const apps = useMemo(() => new Set([...sessions.values()].map((s) => s.agent)), [sessions])
+  const app = pickedApp !== 'all' && apps.has(pickedApp) ? pickedApp : 'all'
   const shown = useMemo(() => (rows ?? []).filter((r) => {
     const session = sessions.get(r.sessionId)
     return r.ts >= from && !!session && (!project || session.projectId === project.id) && (app === 'all' || session.agent === app)
@@ -108,8 +109,7 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
               <Days rows={shown} days={hours} unit={hourly ? 'hour' : 'day'} provider={(id) => sessions.get(id)!.agent} />
             </section>
             <div className="text-sm">
-              <PlanLimitsSection />
-              <p className="mt-4 text-xs text-subtle">These cover everything on your Claude, Codex and Antigravity plans, not only Buildlog. They update every few minutes while open.</p>
+              <PlanLimitsSection agent={app === 'all' ? undefined : app} />
             </div>
           </div>
           {bySession.length > 0 && (
@@ -157,7 +157,7 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
                 })}
               </ul>
               <p className="pt-4 text-xs text-subtle">Estimates use standard model rates for input, cache reads, cache writes and output. Your subscription or bill may differ. * Partial estimate. A dash means pricing is unavailable.</p>
-              <p className="pt-2 text-xs text-subtle">Totals include cache reads. Codex usage is matched to imported T3 threads by native session ID and assigned to the preceding request by time. Missing usage records are excluded.</p>
+              <p className="pt-2 text-xs text-subtle">Totals include cache reads. Missing usage records are excluded.</p>
             </section>
           )}
         </div>

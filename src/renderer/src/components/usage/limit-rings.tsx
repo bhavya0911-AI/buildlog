@@ -1,3 +1,4 @@
+import { useEnabledProviders } from '@/components/providers'
 import { Hint } from '@/components/hint'
 import { HIGH, resetText } from '@/components/usage/meter'
 import { useProviderLimits } from '@/hooks/use-usage'
@@ -41,9 +42,11 @@ function windowOf(limits: PlanLimits | undefined, id: string) {
  */
 export function LimitRings({ onOpen }: { onOpen: () => void }) {
   const all = useProviderLimits()
+  const enabled = useEnabledProviders()
+  if (!enabled.length) return null
   return (
-    <div role="group" aria-label="Plan limits used" data-limit-group className="mx-2 grid grid-cols-3 gap-1">
-      {PROVIDERS.map(({ id, name, color }) => {
+    <div role="group" aria-label="Plan limits used" data-limit-group className="mx-2 grid grid-flow-col auto-cols-fr gap-1">
+      {PROVIDERS.filter(p => enabled.includes(p.id)).map(({ id, name, color }) => {
         const limits = all[id]
         const hours = windowOf(limits, 'five_hour')
         const week = windowOf(limits, 'seven_day')

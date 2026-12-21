@@ -312,6 +312,7 @@ export interface PlanChangeEvent {
 }
 
 export interface Settings {
+  enabledProviders?: SessionApp[]
   theme: Theme
   /** Initial view when opening Buildlog. Defaults to 'plans'. */
   startPage?: 'plans' | 'sessions'

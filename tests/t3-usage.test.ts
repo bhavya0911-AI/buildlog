@@ -81,3 +81,23 @@ it('falls back to session usage when T3 data is absent or incompatible', () => {
   expect(t3Summary(dir)).toBeNull()
   expect(codexSamples(dir).size).toBe(0)
 })
+
+it('extends the latest 30 days from a cached 90-day report without duplicating overlapping days', () => {
+  const entry = (sinceDay: string, readAt: string, days: string[]) => ({
+    key: JSON.stringify(['UTC', sinceDay, '2026-12-21', 'day', null]),
+    summary: {
+      sinceDay, untilDay: '2026-12-21', timeZone: 'UTC', readAt,
+      buckets: days.map(day => ({
+        day, provider: 'codex', model: 'test',
+        totals: { uncachedInputTokens: 1, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 0 },
+      })),
+    },
+  })
+  save('usage-summary-cache-v1.json', { version: 1, entries: [
+    entry('2026-09-23', '2026-12-21T08:00:00Z', ['2026-09-23', '2026-12-19', '2026-12-20']),
+    entry('2026-11-22', '2026-12-21T09:00:00Z', ['2026-12-20']),
+  ] })
+  const result = t3Summary(dir)!
+  expect(result.since).toBe('2026-09-23')
+  expect(result.buckets.map(b => b.day)).toEqual(['2026-09-23', '2026-12-20'])
+})

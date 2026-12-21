@@ -49,12 +49,14 @@ export function SessionView({ session, parentTitle, jump, claude, settings, onCh
   const { entries, error } = useEntries(session.id)
   const canChat = session.agent === 'claude' || session.id.startsWith('codex:') ||
     (session.agent === 'antigravity' && !session.id.startsWith('t3:') && (!session.sourcePath || session.sourcePath.includes('/antigravity-cli/')))
-  const [tab, setTab] = useState<SessionTab>(startOn === 'chat' && !canChat ? 'timeline' : startOn)
+  const [selectedTab, setTab] = useState<SessionTab>(startOn === 'chat' && !canChat ? 'timeline' : startOn)
   const [place] = useState(newPlace)
   const [beside, setBeside] = useState(true)
   const [syncing, setSyncing] = useState(false)
   const [inner, setInner] = useState<JumpTarget | null>(null)
   const [confirm, setConfirm] = useState<AiEstimate | null>(null)
+  const ai = settings?.enabledProviders?.includes('claude')
+  const tab = !ai && (selectedTab === 'doc' || selectedTab === 'ask') ? 'timeline' : selectedTab
   const docJob = useAiJob(`doc:${session.id}`)
   const askJob = useAiJob(`ask:${session.id}`)
   // A search result opened while another tab is showing still has to land on the timeline.
@@ -148,8 +150,8 @@ export function SessionView({ session, parentTitle, jump, claude, settings, onCh
           <TabsList>
             {canChat && <TabsTrigger value="chat" className="px-2.5">Chat</TabsTrigger>}
             <TabsTrigger value="timeline" className="px-2.5">Timeline</TabsTrigger>
-            <TabsTrigger value="doc" className="px-2.5">Documentation</TabsTrigger>
-            <TabsTrigger value="ask" className="px-2.5">Ask</TabsTrigger>
+            {ai && <><TabsTrigger value="doc" className="px-2.5">Documentation</TabsTrigger>
+            <TabsTrigger value="ask" className="px-2.5">Ask</TabsTrigger></>}
             {session.projectId !== NO_PROJECT && <TabsTrigger value="plan" className="px-2.5">Project plan</TabsTrigger>}
           </TabsList>
         </div>
