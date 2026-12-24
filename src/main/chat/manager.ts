@@ -44,6 +44,8 @@ interface Learned {
   models?: (models: ChatModel[]) => void
   limits?: (limits: PlanLimits) => void
   window?: (model: string, size: number) => void
+  /** Whether the reply to the message sent at this moment has been read from the transcript, to its end. */
+  stored?: (sessionId: string, since: number) => boolean
 }
 
 export class ChatManager {
@@ -109,11 +111,12 @@ export class ChatManager {
     this.emit({ type: 'turn', sessionId, turn })
     try {
       const run = await this.ensureRun(chat)
-      if (turn.status !== 'working' || chat.turns.at(-1) !== turn) return
+      if (turn.status !== 'working' || chat.turns.at(-1) !== turn || this.chats.get(sessionId) !== chat) return
       run.setOptions(options)
       run.send(turn.id, prompt, images)
       chat.saved = true
     } catch (error) {
+      if (this.chats.get(sessionId) !== chat) return
       this.finish(chat, 'failed', error instanceof Error ? error.message : String(error))
     }
   }
@@ -145,6 +148,20 @@ export class ChatManager {
     if (!chat) return
     if (chat.run) chat.run.stop()
     else if (chat.turns.at(-1)?.status === 'working') this.finish(chat, 'stopped', null)
+  }
+
+  /** Ends a chat and lets go of it. Its session was deleted, or is shown from what was saved. */
+  forget(sessionId: string, saved = false): void {
+    const chat = this.chats.get(sessionId)
+    if (!chat) return
+    if (chat.idle) clearTimeout(chat.idle)
+    this.chats.delete(sessionId)
+    for (const [id, event] of this.due) if (event.sessionId === sessionId) this.due.delete(id)
+    chat.run?.close()
+    chat.run = null
+    // One that is still starting is closed as soon as it is there.
+    void chat.starting?.then((run) => run.close(), () => {})
+    this.emit({ type: 'gone', sessionId, saved })
   }
 
   setOptions(sessionId: string, options: ChatOptions): void {
@@ -188,7 +205,7 @@ export class ChatManager {
   }
 
   private onEvent(chat: Chat, run: AgentRun | null, event: AgentEvent): void {
-    if (run && chat.run && run !== chat.run) return
+    if (this.chats.get(chat.sessionId) !== chat || (run && chat.run && run !== chat.run)) return
     if (event.type === 'models') return this.learned.models?.(event.models)
     if (event.type === 'limits') return this.learned.limits?.(event.limits)
     if (event.type === 'context') {
@@ -205,6 +222,8 @@ export class ChatManager {
     let turn = chat.turns.at(-1)
     if (event.type === 'working') {
       // A background task finished after the reply. Its work belongs to the last message.
+      if (chat.idle) clearTimeout(chat.idle)
+      chat.idle = null
       if (turn && !['working', 'waiting'].includes(turn.status)) this.setStatus(chat, turn, 'working')
       return
     }
@@ -267,10 +286,20 @@ export class ChatManager {
     chat.raw.clear()
     this.flush()
     this.setStatus(chat, turn, status)
+    this.rest(chat)
+  }
+
+  /** Closes a quiet session. Diffs and output add up over a day, so once the transcript has it all, the saved copy is enough. */
+  private rest(chat: Chat): void {
     if (chat.idle) clearTimeout(chat.idle)
     chat.idle = setTimeout(() => {
       chat.run?.close()
       chat.run = null
+      const last = chat.turns.at(-1)
+      // A message that failed or was stopped may be nowhere else, so that chat stays.
+      if (!last || !chat.turns.every((t) => t.status === 'done')) return
+      if (this.learned.stored?.(chat.sessionId, last.ts)) this.forget(chat.sessionId, true)
+      else this.rest(chat)
     }, IDLE_CLOSE)
     chat.idle.unref?.()
   }

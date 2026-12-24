@@ -51,6 +51,21 @@ describe('search', () => {
     expect(seqs('che pag', id)).toEqual([1])
   })
 
+  it('keeps the newest matches of a very common word', () => {
+    const { db } = store
+    db.exec('BEGIN')
+    for (let i = 1; i <= 5_200; i++) {
+      const session = `s${Math.ceil(i / 26)}`
+      if (i % 26 === 1) db.prepare("INSERT INTO sessions (id, project, path, started_at, updated_at) VALUES (?, '/work/shop', '', ?, ?)").run(session, i, i)
+      db.prepare("INSERT INTO entries (rowid, session, id, seq, ts, prompt, counted) VALUES (?, ?, ?, ?, ?, 'soup', 1)").run(i, session, `e${i}`, i, i)
+      db.prepare("INSERT INTO search (rowid, session, entry, request) VALUES (?, ?, ?, 'soup')").run(i, session, `e${i}`)
+    }
+    db.exec('COMMIT')
+    const found = new Set(store.search('soup').map((m) => m.sessionId))
+    expect(found.has('s200')).toBe(true)
+    expect(found.has('s1')).toBe(false)
+  })
+
   it('says where each request matched, best place first', async () => {
     const { id } = await load(shopSession())
     const hits = store.searchSession(id, 'coupon')

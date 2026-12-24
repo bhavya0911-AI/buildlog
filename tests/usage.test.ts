@@ -6,7 +6,7 @@ import { SyncEngine } from '../src/main/sync/engine'
 import { count, percent, tokenCount, whole } from '../src/renderer/src/lib/format'
 import { priceReply } from '../src/main/pricing'
 import { estimatedCost, axisStep, formatModelName, lastDays, lastHours, perDay, perHour, perSession, providerDays, providerHours } from '../src/renderer/src/lib/usage'
-import { readLimits, windowFor } from '../src/shared/usage'
+import { readLimits, sumTokens, usedTokens, windowFor } from '../src/shared/usage'
 import { append, FakeTranscript, tempDir } from './transcript'
 
 let dir: string
@@ -111,6 +111,9 @@ describe('counting tokens', () => {
     await engine.scan()
     const rows = store.usage()
     expect(rows.map((r) => [r.sessionId === t.sessionId, r.tokens.read])).toEqual([[true, 1_500], [true, 100], [false, 40]])
+    // One session's total leaves out what it copied, like the page does.
+    for (const one of [t.sessionId, copy.sessionId]) expect(store.sessionTokens(one)).toBe(usedTokens(sumTokens(rows.filter((r) => r.sessionId === one).map((r) => r.tokens))))
+    expect(store.sessionTokens(copy.sessionId)).toBe(44)
     // Each session's own timeline still shows all of its requests.
     expect(tokens(copy.sessionId)).toHaveLength(3)
   })
@@ -242,4 +245,31 @@ describe('session price estimates', () => {
     expect(priceReply({ read: 100000, reused: 200000, written: 1000 }, 'gpt-6.3-astra').costUsd).toBeCloseTo(1.82)
     expect(priceReply({ read: 100000, reused: 200000, written: 1000 }, 'gemini-4-hydrogen-high').costUsd).toBeCloseTo(0.1725, 6)
   })
+})
+
+it('gives one session the same total as the Usage page, and finds its model in the saved state when nothing else names it', async () => {
+  const t = soup()
+  t.save(root)
+  await engine.scan()
+  expect(store.sessionTokens(t.sessionId)).toBe(1_500 + 500 + 41_000 + 100 + 50 + 22_000)
+  expect(store.sessionTokens('unknown')).toBe(0)
+  store.db.exec("UPDATE tokens SET model = NULL; DELETE FROM contexts; UPDATE sessions SET state = '{\"model\":\"gpt-6-astra\"}'")
+  expect(store.usage().map((r) => r.models)).toEqual([['gpt-6-astra'], ['gpt-6-astra']])
+  store.db.exec("UPDATE sessions SET state = ''")
+  expect(store.usage().map((r) => r.models)).toEqual([undefined, undefined])
+})
+
+it('knows when a reply has been read to its end, not only the message it answers', async () => {
+  const t = new FakeTranscript()
+  t.ask('Make soup')
+  t.save(root)
+  await engine.scan()
+  const sent = store.entries(t.sessionId)[0]!.ts
+  expect(store.hasReply(t.sessionId, sent)).toBe(false)
+  t.reply('a', { read: 1, written: 1 })
+  t.save(root)
+  await engine.scan()
+  expect(store.hasReply(t.sessionId, sent)).toBe(true)
+  // A later message that is not in the transcript yet.
+  expect(store.hasReply(t.sessionId, sent + 600_000)).toBe(false)
 })

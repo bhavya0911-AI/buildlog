@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDownIcon } from 'lucide-react'
 import { AppLogo } from '@/components/app-logo'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,8 @@ import { T3Overview } from './t3-overview'
 import { Days } from './usage-days'
 import { TitleBar, TitleBarRow } from '@/components/title-bar'
 import { PlanLimitsSection } from '@/components/usage/meter'
+import { VirtualRows } from '@/components/virtual-rows'
+import { getPref, setPref } from '@/lib/prefs'
 import { useUsage } from '@/hooks/use-usage'
 import { count, tokenCount, whole } from '@/lib/format'
 import { estimatedCost, formatModelName, lastDays, lastHours, perSession } from '@/lib/usage'
@@ -20,13 +22,11 @@ const SPANS = ['1', '7', '30', '90'] as const
 const COLUMNS = 'grid grid-cols-[minmax(0,1fr)_4rem_6rem] gap-x-3 lg:grid-cols-[minmax(0,1fr)_4.5rem_4.5rem_4.5rem_4.5rem_4.5rem_6rem]'
 
 export function UsagePage({ projects, onOpen }: { projects: ProjectSummary[] | null; onOpen: (sessionId: string) => void }) {
-  const [summary, setSummary] = useState<T3Summary | null>(null)
-  const [mode, setMode] = useState('t3')
+  const [summary, setSummary] = useState<T3Summary | null | undefined>(undefined)
+  const [mode, setMode] = useState(() => getPref('usage-source') ?? 't3')
   useEffect(() => {
     let stopped = false
-    const read = () => void window.buildlog.getT3Usage().then((next) => {
-      if (!stopped) setSummary(next)
-    })
+    const read = () => void window.buildlog.getT3Usage().then((next) => !stopped && setSummary(next), () => !stopped && setSummary((now) => now ?? null))
     read()
     const timer = whileVisible(read, 15_000)
     return () => { stopped = true; timer() }
@@ -34,12 +34,12 @@ export function UsagePage({ projects, onOpen }: { projects: ProjectSummary[] | n
   return (
     <div className="flex h-full min-h-0 flex-col">
       <TitleBar title="Usage" actions={summary && (
-        <ToggleGroup aria-label="Usage source" variant="outline" size="sm" spacing={0} value={[mode]} onValueChange={(v) => v[0] && setMode(String(v[0]))}>
+        <ToggleGroup aria-label="Usage source" variant="outline" size="sm" spacing={0} value={[mode]} onValueChange={(v) => { if (!v[0]) return; setMode(String(v[0])); setPref('usage-source', String(v[0])) }}>
           <ToggleGroupItem value="t3">T3 Code</ToggleGroupItem>
           <ToggleGroupItem value="sessions">Sessions</ToggleGroupItem>
         </ToggleGroup>
       )} />
-      {summary && mode === 't3' ? <T3Overview summary={summary} /> : <SessionUsage projects={projects} onOpen={onOpen} />}
+      {summary === undefined && mode === 't3' ? null : summary && mode === 't3' ? <T3Overview summary={summary} /> : <SessionUsage projects={projects} onOpen={onOpen} />}
     </div>
   )
 }
@@ -64,6 +64,8 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
   const total = sumTokens(shown.map((r) => r.tokens))
   const [sort, setSort] = useState('recent')
   const bySession = useMemo(() => perSession(shown, (id) => sessions.get(id)!.updatedAt, sort), [shown, sessions, sort])
+  const listed = useMemo(() => [{ key: 'all', rows: bySession.map((s) => ({ ...s, id: s.sessionId })) }], [bySession])
+  const scroller = useRef<HTMLDivElement>(null)
 
   return (
     <>
@@ -89,7 +91,7 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
           )}
         </div>
       </TitleBarRow>
-      <div className="scroll-area min-h-0 flex-1 border-t">
+      <div ref={scroller} className="scroll-area [overflow-anchor:none] min-h-0 flex-1 border-t">
         <div className="w-full max-w-5xl px-5 pb-16 md:px-8">
           <div className="grid gap-x-12 gap-y-8 pt-6 lg:grid-cols-[minmax(0,1fr)_17rem]">
             <section aria-label="Tokens used" className="min-w-0">
@@ -127,13 +129,12 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
                 <span className="text-right">Used</span>
                 <span className="text-right">Est. cost</span>
               </div>
-              <ul className="pt-2">
-                {bySession.map(({ sessionId, requests, tokens, models }) => {
+              <div className="pt-2">
+                <VirtualRows scroller={scroller} order={[sort, span, project?.id, app].join()} groups={listed} guess={40} row={({ sessionId, requests, tokens, models }) => {
                   const session = sessions.get(sessionId)!
                   const primary = models[0] ? formatModelName(models[0]) : null
                   const modelLabel = primary ? (models.length > 1 ? `${primary} +${models.length - 1}` : primary) : null
                   return (
-                    <li key={sessionId} className="-mx-3">
                       <button type="button" onClick={() => onOpen(sessionId)} className={cn(COLUMNS, 'w-full items-baseline rounded-lg px-3 py-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset')}>
                         <span className="flex min-w-0 items-baseline gap-2">
                           {session.agent !== 'claude' && <AppLogo app={session.agent} className="self-center" />}
@@ -152,10 +153,9 @@ function SessionUsage({ projects, onOpen }: { projects: ProjectSummary[] | null;
                         <span className="text-right font-medium tabular-nums">{tokenCount(usedTokens(tokens))}</span>
                         <span className="text-right font-medium tabular-nums" title={tokens.pricedTokens ? `Priced ${whole(tokens.pricedTokens)} of ${whole(usedTokens(tokens))} tokens` : 'No matching rate available'}>{estimatedCost(tokens)}</span>
                       </button>
-                    </li>
                   )
-                })}
-              </ul>
+                }} />
+              </div>
               <p className="pt-4 text-xs text-subtle">Estimates use standard model rates for input, cache reads, cache writes and output. Your subscription or bill may differ. * Partial estimate. A dash means pricing is unavailable.</p>
               <p className="pt-2 text-xs text-subtle">Totals include cache reads. Missing usage records are excluded.</p>
             </section>

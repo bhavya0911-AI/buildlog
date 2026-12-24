@@ -68,7 +68,7 @@ export const Entry = memo(function Entry({ entry, source, open, focused, arrived
     <article data-entry={entry.id} aria-label={`Request ${entry.seq}`} className="grid grid-cols-[var(--time-column)_1.5rem_minmax(0,1fr)]">
       <div className="flex flex-col items-end pt-2.5 pr-3">
         <time dateTime={new Date(entry.ts).toISOString()} title={fullDate(entry.ts)} className="text-sm leading-5 text-muted-foreground tabular-nums">{time(entry.ts)}</time>
-        <span className="text-xs text-subtle tabular-nums">#{entry.seq}</span>
+        <span className="text-xs text-subtle tabular-nums" title={source ? `Request ${entry.seq} in this project` : undefined}>#{entry.seq}</span>
       </div>
       <Spine first={first} last={last}>
         <span data-entry-mark className={cn('mt-2 grid size-6 place-items-center rounded-full border bg-background [&_svg]:size-3.5', working ? 'text-tone-ship' : text)}>

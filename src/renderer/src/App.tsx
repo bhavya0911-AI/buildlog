@@ -2,6 +2,8 @@ import type { SessionApp } from '@shared/types'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { EnabledProviders, ProviderSetup } from '@/components/providers'
+import { Button } from '@/components/ui/button'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { SidebarInset, SidebarProvider, useSidebar } from '@/components/ui/sidebar'
 import { toast, Toaster } from '@/components/ui/toast'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -14,6 +16,7 @@ import type { ProjectTab } from '@/components/project/project-view'
 import type { JumpTarget } from '@/components/session/timeline'
 import { ResizeHandle, usePanelWidth } from '@/components/resize-handle'
 import { errorText, onJobEnd, stopJob } from '@/hooks/use-ai-job'
+import { setDraft } from '@/lib/drafts'
 import { getPref, setPref } from '@/lib/prefs'
 import { useClaude, usePlans, useProjects, useSettings, useSyncStatus, useTheme, useTick } from '@/hooks/use-data'
 import { planTasks } from '@shared/plan'
@@ -30,11 +33,13 @@ const SearchPalette = lazy(() => import('@/components/search-palette').then((m) 
 const Dials = __DIALKIT__ ? lazy(() => import('@/dev/dials')) : null
 
 export function App() {
-  const { settings, update, addRoot, remember } = useSettings()
-  const enabled = settings?.enabledProviders
+  const { settings, error: settingsError, retry, update, addRoot, remember } = useSettings()
+  // Every save brings a new list. Only a different one filters the projects again.
+  const saved = settings?.enabledProviders
+  const enabled = useMemo(() => saved, [saved?.join()])
   const { projects: raw, error, arrange, rename: saveName } = useProjects()
   const { plans, error: plansError } = usePlans()
-  const projects = useMemo(() => raw && raw.map(p => ({ ...p, sessions: p.sessions.filter(s => enabled?.includes(s.agent)) })).filter(p => p.sessions.length), [raw, enabled])
+  const projects = useMemo(() => settings && raw && raw.map(p => ({ ...p, sessions: p.sessions.filter(s => enabled?.includes(s.agent)) })).filter(p => p.sessions.length), [raw, enabled, settings === null])
   const apps = useMemo(() => new Set((projects ?? []).flatMap((p) => p.sessions.map((s) => s.agent))), [projects])
   const [picked, setPicked] = useState<SessionApp | 'all'>(() => (getPref('sidebar-app') as SessionApp | null) ?? 'all')
   const app = apps.size > 1 && apps.has(picked as SessionApp) ? picked : 'all'
@@ -133,6 +138,7 @@ export function App() {
     if ('project' in target) stopJob(`story:${owner}`)
     try {
       await ('project' in target ? window.buildlog.deleteProject(owner) : window.buildlog.deleteSession(target.session.id))
+      for (const s of gone) setDraft(s.id, null)
       toast.add({ title: 'project' in target ? `${target.project.name} deleted` : 'Session deleted', type: 'success' })
     } catch (e) {
       toast.add({ title: 'That was not deleted', description: errorText(e), type: 'error' })
@@ -181,10 +187,24 @@ export function App() {
         <AppSidebar shown={shown} apps={apps} app={app} pick={pick} usage={usage} onUsage={() => setUsage(true)} projects={projects} activeSession={usage || starting ? null : (session?.id ?? null)} activeProject={usage || starting ? null : (project?.id ?? null)} plansActive={!usage && !starting && !session && !project && effectiveHome === 'plans'} planTasksCount={planTasksCount} home={!usage && !starting && !session && !project && effectiveHome === 'sessions'} starting={!usage && starting !== null} onNew={() => { setUsage(false); setStarting({ project: session?.projectId ?? project?.id ?? null, folder: project?.path }) }} sync={sync} onPlans={() => { setUsage(false); setStarting(null); setSessionId(null); setProjectId(null); setHomePage('plans') }} onHome={() => { setUsage(false); setStarting(null); setSessionId(null); setProjectId(null); setHomePage('sessions') }} onOpen={open} onOpenProject={openProject} onArrange={move} onRename={setRenaming} onDelete={target => setDeleting('project' in target ? { project: raw?.find(p => p.id === target.project.id) ?? target.project } : target)} onSearch={() => setSearching(true)} onSettings={() => setConfiguring(true)} />
         <SidebarInset className="h-svh min-w-0 overflow-hidden">
           <ErrorBoundary resetKey={usage ? 'usage' : starting ? 'new' : session ? `s:${session.id}` : project ? `p:${project.id}` : (effectiveHome ?? 'loading')}>
-            <Suspense>{usage ? (
+            <Suspense>{settingsError && !settings ? (
+              <Empty className="h-full">
+                <EmptyHeader>
+                  <EmptyTitle>Your settings could not be read</EmptyTitle>
+                  <EmptyDescription>{settingsError}</EmptyDescription>
+                </EmptyHeader>
+                <EmptyContent><Button variant="outline" size="sm" onClick={retry}>Try again</Button></EmptyContent>
+              </Empty>
+            ) : usage ? (
               <UsagePage projects={projects} onOpen={(id) => open(id)} />
             ) : starting && projects && settings ? (
-              !enabled?.length ? <div className="p-8"><button onClick={() => setConfiguring(true)}>Choose a provider in Settings</button></div> : <NewSession projects={projects} projectId={starting.project} initialFolder={starting.folder} initialDraft={starting.draft} claude={claude} options={settings.chat} models={settings.chatModels} settings={settings} onOptions={(chat) => remember({ chat })} onCheckClaude={() => void check(true)} onStarted={(id) => open(id)} />
+              !enabled?.length ? <Empty className="h-full">
+                <EmptyHeader>
+                  <EmptyTitle>No provider is turned on</EmptyTitle>
+                  <EmptyDescription>Add Claude Code, Antigravity or ChatGPT in Settings to start a session here.</EmptyDescription>
+                </EmptyHeader>
+                <EmptyContent><Button variant="outline" size="sm" onClick={() => setConfiguring(true)}>Open Settings</Button></EmptyContent>
+              </Empty> : <NewSession projects={projects} projectId={starting.project} initialFolder={starting.folder} initialDraft={starting.draft} claude={claude} options={settings.chat} models={settings.chatModels} settings={settings} onOptions={(chat) => remember({ chat })} onCheckClaude={() => void check(true)} onStarted={(id) => open(id)} />
             ) : session ? (
               <SessionView key={session.id} onUsage={() => setUsage(true)} session={session} parentTitle={session.forkedFrom ? (sessions.get(session.forkedFrom)?.title ?? null) : null} jump={jump} claude={claude} startOn={startOn} settings={settings} onChatOptions={(chat) => remember({ chat })} onCheckClaude={() => void check(true)} onOpenSession={open} onOpenProject={() => openProject(session.projectId)} />
             ) : project ? (
@@ -192,7 +212,7 @@ export function App() {
             ) : effectiveHome === 'plans' ? (
               <PlansPage plans={plans} error={plansError} projects={projects} onOpenProjectPlan={(id) => openProject(id, 'plan')} onStartWithPlan={({ projectId: id, folder, draft }) => { setUsage(false); setSessionId(null); setProjectId(null); setStarting({ project: id, folder, draft }) }} />
             ) : effectiveHome === 'sessions' ? (
-              <Home projects={shown} filter={app} error={error} sync={sync} syncing={syncing} onSync={() => void syncAll()} onOpen={open} onAddRoot={() => void addRoot()} />
+              <Home projects={shown} hidden={!!raw?.length && projects?.length === 0} onSettings={() => setConfiguring(true)} filter={app} error={error} sync={sync} syncing={syncing} onSync={() => void syncAll()} onOpen={open} onAddRoot={() => void addRoot()} />
             ) : null}</Suspense>
           </ErrorBoundary>
         </SidebarInset>

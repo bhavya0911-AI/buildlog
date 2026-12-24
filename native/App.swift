@@ -381,9 +381,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
       // Quitting ends Claude's work mid-way, so it is never done by accident.
       let alert = NSAlert()
       alert.alertStyle = .warning
-      alert.messageText = busy == 1 ? "Claude is still working in a session" : "Claude is still working in \(busy) sessions"
+      alert.messageText = busy == 1 ? "An agent is still working in a session" : "Agents are still working in \(busy) sessions"
       alert.informativeText = "Quitting stops it. What it has done so far is kept, and you can continue later."
-      alert.addButton(withTitle: "Quit and stop Claude")
+      alert.addButton(withTitle: busy == 1 ? "Quit and stop it" : "Quit and stop them")
       alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
       if alert.runModal() != .alertFirstButtonReturn {
         quitting = false

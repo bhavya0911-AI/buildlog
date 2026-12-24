@@ -7,7 +7,7 @@ import { knownTheme } from '@shared/types'
 import { DEFAULT_CHAT, DEFAULT_MODELS } from '@shared/chat'
 import { FIELD_RANK, searchTerms } from '@shared/search'
 import { EMPTY_PLAN, mergePlanDocs, type PlanDoc } from '@shared/plan'
-import { usedTokens, windowFor, type PlanLimits, type ProviderLimits, type TokenUse, type UsageRow } from '@shared/usage'
+import { sumTokens, usedTokens, windowFor, type PlanLimits, type ProviderLimits, type TokenUse, type UsageRow } from '@shared/usage'
 import { labelOf } from './whats-new'
 import type { FinalEntry } from './transcript/finalize'
 import type { ParserState, SessionMeta } from './transcript/parser'
@@ -96,6 +96,12 @@ const SEARCH_FIELDS: SearchField[] = ['request', 'summary', 'reply', 'file', 'co
 const SNIPPET_WORDS: Record<SearchField, number> = { request: 16, summary: 16, reply: 16, file: 10, command: 12 }
 
 type Row = Record<string, any>
+
+const SNIPPETS = SEARCH_FIELDS.map((f, i) => `snippet(search, ${i + 2}, char(1), char(2), '…', ${SNIPPET_WORDS[f]}) ${f}`).join(', ')
+function toHit(r: Row): SearchHit {
+  const field = SEARCH_FIELDS.find((f) => String(r[f] ?? '').includes('\u0001')) ?? 'request'
+  return { sessionId: r.session, entryId: r.entry, seq: r.seq, ts: r.ts, snippet: String(r[field]).replace(/\s+/g, ' ').trim(), field }
+}
 const LIVE_WINDOW = 5 * 60_000
 export const PROMPT_PREVIEW = 900
 /** The name of the project list in `places`. Every other list there is a project, named by its folder. */
@@ -418,8 +424,8 @@ export class Store {
   }
 
   /** A project is the sessions of one folder, so a later session there brings it back with only that one in it. */
-  deleteProject(project: string): void {
-    const ids = this.projects().find((p) => p.id === project)?.sessions.map((s) => s.id) ?? []
+  deleteProject(project: string, unread: string[] = []): void {
+    const ids = [...new Set([...(this.projects().find((p) => p.id === project)?.sessions.map((s) => s.id) ?? []), ...unread])]
     this.transaction(() => {
       this.removeSessions(ids)
       for (const table of ['story_docs', 'story_revisions']) this.db.prepare(`DELETE FROM ${table} WHERE story IN (SELECT id FROM stories WHERE project = ?)`).run(project)
@@ -443,6 +449,12 @@ export class Store {
     const session = this.sessionRow(row, live, new Set(), this.windows(), names)
     if (!session.promptCount && !session.syncError) return null
     return { ...session, projectName: this.nameFor(names)(session.projectId) }
+  }
+
+  /** Whether the newest request is the one sent at `since`, with its reply read to the end. The transcript's clock may be a little off. */
+  hasReply(session: string, since: number): boolean {
+    const last = this.sql('SELECT ts, finished FROM entries WHERE session = ? AND counted = 1 ORDER BY seq DESC LIMIT 1').get(session) as Row | undefined
+    return !!last?.finished && last.ts >= since - 5_000
   }
 
   entries(session: string, live = false): EntrySummary[] {
@@ -488,14 +500,25 @@ export class Store {
   /**
    * Every request's tokens, each once. A copy of a session starts with everything its original did,
    * under the same ids. Those belong to the original, whose session is the older one.
+   * With a session, only its requests are read, and any copies of them.
    */
-  usage(): UsageRow[] {
+  usage(session?: string): UsageRow[] {
     const rows = this.sql(`SELECT e.session, e.id, e.ts, SUM(t.read) read, SUM(t.written) written, SUM(t.reused) reused, SUM(t.cost_usd) cost, SUM(t.priced_tokens) priced,
-        GROUP_CONCAT(NULLIF(t.model, ''), char(10)) models, MAX(c.model) context_model, MAX(s.state) session_state
+        GROUP_CONCAT(NULLIF(t.model, ''), char(10)) models, MAX(c.model) context_model
       FROM tokens t JOIN entries e ON e.session = t.session AND e.id = t.entry JOIN sessions s ON s.id = e.session LEFT JOIN contexts c ON c.session = s.id
-      GROUP BY e.session, e.id ORDER BY s.started_at, s.fork_of IS NOT NULL, e.seq`).all() as Row[]
+      ${session === undefined ? '' : 'WHERE e.id IN (SELECT id FROM entries WHERE session = ?)'}
+      GROUP BY e.session, e.id ORDER BY s.started_at, s.fork_of IS NOT NULL, e.seq`).all(...(session === undefined ? [] : [session])) as Row[]
     const seen = new Map<string, UsageRow>()
-    const decodeModels = (raw: unknown, contextModel: unknown, state: unknown): string[] => {
+    // The saved state of a session can be large, so it is only read for the few that name no model anywhere else.
+    const stateModels = new Map<string, unknown>()
+    const stateModel = (session: string): unknown => {
+      if (!stateModels.has(session)) {
+        const row = this.sql("SELECT CASE WHEN json_valid(state) THEN json_extract(state, '$.model') END model FROM sessions WHERE id = ?").get(session) as Row | undefined
+        stateModels.set(session, row?.model)
+      }
+      return stateModels.get(session)
+    }
+    const decodeModels = (raw: unknown, contextModel: unknown, session: string): string[] => {
       const list: string[] = []
       const add = (m: unknown) => {
         if (typeof m !== 'string') return
@@ -509,9 +532,7 @@ export class Store {
         }
       }
       if (!list.length) add(contextModel)
-      if (!list.length && typeof state === 'string' && state.startsWith('{')) {
-        try { add(JSON.parse(state).model) } catch {}
-      }
+      if (!list.length) add(stateModel(session))
       return list
     }
     for (const r of rows) {
@@ -520,7 +541,7 @@ export class Store {
         tokens.costUsd = r.cost
         tokens.pricedTokens = r.priced
       }
-      const models = decodeModels(r.models, r.context_model, r.session_state)
+      const models = decodeModels(r.models, r.context_model, r.session)
       const first = seen.get(r.id)
       if (!first) seen.set(r.id, { sessionId: r.session, ts: r.ts, tokens, ...(models.length && { models }) })
       // Copied while Claude was still replying: the copy may hold more of it.
@@ -530,6 +551,11 @@ export class Store {
       }
     }
     return [...seen.values()]
+  }
+
+  /** One session's total, counted the same way as the Usage page. */
+  sessionTokens(session: string): number {
+    return usedTokens(sumTokens(this.usage(session).filter((r) => r.sessionId === session).map((r) => r.tokens)))
   }
 
   /** Claude's closing message for every request. */
@@ -542,50 +568,60 @@ export class Store {
   }
 
   /**
-   * Every matching request, with the place it matched best. Every word has to be there, at least as the start of a word.
-   * A request copied into a fork is kept only in the session it came from.
+   * Every matching request. Every word has to be there, at least as the start of a word.
+   * A very common word keeps its newest matches. Among those, originals come before their copies.
    */
-  private findRequests(query: string, session?: string, project?: string): (SearchHit & { score: number })[] {
-    const match = toMatch(query)
-    if (!match) return []
-    const snippets = SEARCH_FIELDS.map((f, i) => `snippet(search, ${i + 2}, char(1), char(2), '…', ${SNIPPET_WORDS[f]}) ${f}`).join(', ')
-    const rows = this.sql(`SELECT search.session, search.entry, bm25(search, ${SEARCH_WEIGHTS}) score, ${snippets}, e.seq, e.ts
+  private matches(match: string, columns: string, session?: string, project?: string): Row[] {
+    const rows = this.sql(`SELECT search.rowid, search.session, search.entry, bm25(search, ${SEARCH_WEIGHTS}) score, ${columns} e.seq, e.ts, s.started_at, s.fork_of IS NOT NULL forked
       FROM search JOIN entries e ON e.session = search.session AND e.id = search.entry JOIN sessions s ON s.id = search.session
       WHERE search MATCH ? AND (? IS NULL OR search.session = ?) AND (? IS NULL OR s.project = ?) AND s.id NOT IN (SELECT session FROM deleted)
-      ORDER BY s.fork_of IS NOT NULL, s.started_at, e.seq LIMIT 5000`).all(match, session ?? null, session ?? null, project ?? null, project ?? null) as Row[]
-    const seen = new Set<string>()
-    const hits: (SearchHit & { score: number })[] = []
-    for (const r of rows) {
-      if (!session && project === undefined && seen.has(r.entry)) continue
-      seen.add(r.entry)
-      const field = SEARCH_FIELDS.find((f) => String(r[f] ?? '').includes('\u0001')) ?? 'request'
-      hits.push({ sessionId: r.session, entryId: r.entry, seq: r.seq, ts: r.ts, snippet: String(r[field]).replace(/\s+/g, ' ').trim(), field, score: r.score })
-    }
-    return hits
+      ORDER BY e.ts DESC, forked LIMIT 5000`).all(match, session ?? null, session ?? null, project ?? null, project ?? null) as Row[]
+    return rows.sort((a, b) => a.forked - b.forked || a.started_at - b.started_at || a.seq - b.seq)
   }
 
-  /** Sessions with matching requests, each with its best few. The order is left to the caller, which also knows the names. */
+  /** The matching requests of one session or project, with the place each matched best. */
+  private findRequests(query: string, session?: string, project?: string): SearchHit[] {
+    const match = toMatch(query)
+    return match ? this.matches(match, SNIPPETS + ',', session, project).map(toHit) : []
+  }
+
+  /**
+   * Sessions with matching requests, each with its best few. The order is left to the caller, which also knows the names.
+   * A request copied into a fork is kept only in the session it came from.
+   */
   search(query: string, perSession = 3): SessionMatch[] {
-    const groups = new Map<string, (SearchHit & { score: number })[]>()
-    for (const hit of this.findRequests(query)) {
-      const list = groups.get(hit.sessionId)
-      if (list) list.push(hit)
-      else groups.set(hit.sessionId, [hit])
+    const match = toMatch(query)
+    if (!match) return []
+    const seen = new Set<string>()
+    const groups = new Map<string, Row[]>()
+    let count = 0
+    for (const r of this.matches(match, '')) {
+      if (seen.has(r.entry)) continue
+      seen.add(r.entry)
+      count++
+      const list = groups.get(r.session)
+      if (list) list.push(r)
+      else groups.set(r.session, [r])
     }
+    // Finding the matching words takes most of the time, so with many matches only the likeliest of each session are looked at.
+    const likely = [...groups.values()].flatMap((list) => (count <= 500 ? list : [...list].sort((a, b) => a.score - b.score).slice(0, perSession * 4)))
+    const texts = new Map((this.sql(`SELECT rowid, ${SNIPPETS} FROM search WHERE search MATCH ? AND rowid IN (SELECT value FROM json_each(?))`)
+      .all(match, JSON.stringify(likely.map((r) => r.rowid))) as Row[]).map((r) => [r.rowid, r]))
     return [...groups].map(([sessionId, list]) => {
-      list.sort((a, b) => FIELD_RANK[a.field] - FIELD_RANK[b.field] || a.score - b.score || b.ts - a.ts)
-      return { sessionId, best: list[0]!.field, total: list.length, hits: list.slice(0, perSession).map(({ score: _, ...hit }) => hit) }
+      const hits = list.filter((r) => texts.has(r.rowid)).map((r) => ({ ...toHit({ ...texts.get(r.rowid)!, ...r }), score: r.score as number }))
+      hits.sort((a, b) => FIELD_RANK[a.field] - FIELD_RANK[b.field] || a.score - b.score || b.ts - a.ts)
+      return { sessionId, best: hits[0]!.field, total: list.length, hits: hits.slice(0, perSession).map(({ score: _, ...hit }) => hit) }
     })
   }
 
   // The project timeline picks the visible copy of a forked request.
   searchProject(project: string, query: string): SearchHit[] {
-    return this.findRequests(query, undefined, project).map(({ score: _, ...hit }) => hit)
+    return this.findRequests(query, undefined, project)
   }
 
   /** Every matching request in one session, newest first. */
   searchSession(session: string, query: string): SearchHit[] {
-    return this.findRequests(query, session).sort((a, b) => b.seq - a.seq).map(({ score: _, ...hit }) => hit)
+    return this.findRequests(query, session).sort((a, b) => b.seq - a.seq)
   }
 
   /* -------------------------------------------------- documents, settings */

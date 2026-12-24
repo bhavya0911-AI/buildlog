@@ -40,7 +40,7 @@ export function SideTimeline({ entries, live, onPick, onTimeline }: { entries: E
         <h2 className="text-sm font-medium">Timeline</h2>
         <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={onTimeline}>Open full timeline</Button>
       </div>
-      <div ref={box} className="scroll-area min-h-0 flex-1 px-3 pb-6">
+      <div ref={box} className="scroll-area [overflow-anchor:none] min-h-0 flex-1 px-3 pb-6">
         {rows.length === 0 && <p className="px-2 text-sm text-muted-foreground">Each request you send is added here, with what changed.</p>}
         <ol ref={list}>
           {pieces.flatMap((piece) => ('parts' in piece ? piece.parts : [])).map((part, at) => {

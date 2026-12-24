@@ -72,6 +72,60 @@ describe('starting Claude', () => {
   })
 })
 
+describe('letting go of a chat', () => {
+  it('ends with its session when that is deleted, and does not come back', async () => {
+    const id = chats.create(place(), 'hello', [], AUTO)
+    await until(() => turn(id).status === 'done')
+    expect(chats.pids().size).toBe(1)
+    events.length = 0
+    chats.forget(id)
+    expect(chats.starting()).toEqual([])
+    expect(chats.pids().size).toBe(0)
+    expect(withChats([], chats.starting())).toEqual([])
+    await new Promise((r) => setTimeout(r, 80))
+    expect(events).toEqual([{ type: 'gone', sessionId: id, saved: false }])
+  })
+
+  it('is closed even when Claude was still starting', async () => {
+    const id = chats.create(place(), 'hello', [], AUTO)
+    chats.forget(id)
+    await new Promise((r) => setTimeout(r, 400))
+    expect(chats.list()).toEqual([])
+    expect(sent().filter((m) => m.type === 'user')).toEqual([])
+  })
+})
+
+describe('a chat that has been quiet for a while', () => {
+  const real = globalThis.setTimeout
+  /** What the app would do after 15 quiet minutes. */
+  let later: (() => void) | null = null
+  beforeEach(() => {
+    globalThis.setTimeout = ((run: () => void, ms?: number) => {
+      if (ms !== 15 * 60_000) return real(run, ms)
+      later = run
+      return real(() => {}, 0)
+    }) as typeof setTimeout
+  })
+  afterEach(() => void (globalThis.setTimeout = real))
+
+  it('is let go once its reply is saved, and asked about again until then', async () => {
+    let saved = false
+    const agent = new ClaudeAgent(async () => ({ path: FAKE, env: { ...process.env, FAKE_LOG: log } }))
+    chats = new ChatManager({ claude: agent }, (e) => events.push(e), { stored: () => saved })
+    const id = chats.create(place(), 'hello', [], AUTO)
+    await until(() => turn(id).status === 'done' && later !== null)
+    const first = later!
+    later = null
+    first()
+    expect(chats.has(id)).toBe(true)
+    expect(later).not.toBeNull()
+    saved = true
+    later!()
+    expect(chats.has(id)).toBe(false)
+    expect(events.at(-1)).toEqual({ type: 'gone', sessionId: id, saved: true })
+  })
+})
+
 describe('context and plan limits', () => {
   const contextOf = (id: string) => chats.list().find((c) => c.sessionId === id)!.context
 

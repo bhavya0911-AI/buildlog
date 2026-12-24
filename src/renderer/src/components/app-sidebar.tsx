@@ -16,7 +16,7 @@ import { useReorder } from '@/hooks/use-reorder'
 import { LimitRings } from '@/components/usage/limit-rings'
 import { AppLogo } from '@/components/app-logo'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { ago, fullDate, whole } from '@/lib/format'
+import { ago, count, fullDate, whole } from '@/lib/format'
 import { isLatestFirst, keepHidden } from '@/lib/reorder'
 import { cn } from '@/lib/utils'
 import type { DeleteTarget } from '@/components/delete-dialog'
@@ -106,12 +106,13 @@ export function AppSidebar({ shown, apps, app, pick, projects, activeSession, ac
         </SidebarMenu>
         {apps.size > 1 && (
           <div className="@container px-2 pb-1">
-            <ToggleGroup aria-label="Show sessions from" size="sm" spacing={1} value={[app]} onValueChange={(v) => v[0] && pick(v[0] as SessionApp | 'all')} className={cn('w-full rounded-none border-b border-sidebar-border data-[size=sm]:rounded-none', apps.size > 2 && 'grid grid-cols-2')}>
+            <ToggleGroup aria-label="Show sessions from" size="sm" spacing={1} value={[app]} onValueChange={(v) => v[0] && pick(v[0] as SessionApp | 'all')} className="w-full rounded-none border-b border-sidebar-border data-[size=sm]:rounded-none">
               <ToggleGroupItem value="all" className={AGENT_TAB}>All</ToggleGroupItem>
               {(Object.keys(APP_NAMES) as SessionApp[]).filter((id) => apps.has(id)).map((id) => (
                 <ToggleGroupItem key={id} value={id} aria-label={APP_NAMES[id]} title={`Only ${APP_NAMES[id]} sessions`} className={cn(AGENT_TAB, 'gap-1.5')}>
                   <AppLogo app={id} />
-                  <span className="truncate">{id === 'claude' ? 'Claude' : APP_NAMES[id]}</span>
+                  {/* All of them fit in one row when only the chosen one is written out. */}
+                  {(apps.size < 3 || app === id) && <span className="truncate">{id === 'claude' ? 'Claude' : APP_NAMES[id]}</span>}
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
@@ -280,10 +281,11 @@ function SyncDot({ sync }: { sync: SyncStatus | null }) {
   if (!sync) return null
   const busy = sync.phase !== 'idle'
   const found = sync.roots.some((r) => r.exists)
-  const text = sync.progress && sync.progress.total > 1 ? `Reading session ${Math.min(sync.progress.done + 1, sync.progress.total)} of ${sync.progress.total}` : busy ? 'Syncing' : !found ? 'Session data not found' : sync.mode === 'watching' ? 'Watching for changes' : `Last checked ${sync.lastScanAt ? ago(sync.lastScanAt) : 'never'}`
+  const failed = sync.errors.length > 0
+  const text = failed ? [`${count(sync.errors.length, 'problem')} while syncing`, ...sync.errors.slice(0, 3)].join('\n') : sync.progress && sync.progress.total > 1 ? `Reading session ${Math.min(sync.progress.done + 1, sync.progress.total)} of ${sync.progress.total}` : busy ? 'Syncing' : !found ? 'Session data not found' : sync.mode === 'watching' ? 'Watching for changes' : `Last checked ${sync.lastScanAt ? ago(sync.lastScanAt) : 'never'}`
   return (
     <span role="status" title={text} className="flex size-4 shrink-0 items-center justify-center">
-      {busy ? <Spinner className="size-3 text-subtle" /> : <span aria-hidden className={cn('size-1.5 rounded-full', found ? 'bg-tone-ship' : 'bg-tone-fix')} />}
+      {busy ? <Spinner className="size-3 text-subtle" /> : <span aria-hidden className={cn('size-1.5 rounded-full', found && !failed ? 'bg-tone-ship' : 'bg-tone-fix')} />}
       <span className="sr-only">{text}</span>
     </span>
   )

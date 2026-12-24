@@ -12,8 +12,8 @@ export const TITLE_AND_PROJECT_RANK = 0.5
 
 export const FIELD_LABEL: Record<SearchField, string> = {
   request: 'You asked',
-  summary: 'Claude did',
-  reply: 'Claude said',
+  summary: 'Summary',
+  reply: 'Reply',
   file: 'File',
   command: 'Command',
 }

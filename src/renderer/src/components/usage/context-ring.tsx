@@ -5,7 +5,7 @@ import { Separator } from '@/components/ui/separator'
 import { HIGH, Meter, PlanLimitsSection } from '@/components/usage/meter'
 import { percent, tokenCount } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { sumTokens, usedTokens, type ContextUse } from '@shared/usage'
+import type { ContextUse } from '@shared/usage'
 
 const R = 5.5
 const ROUND = 2 * Math.PI * R
@@ -57,11 +57,19 @@ function SessionTokens({ sessionId }: { sessionId: string }) {
   const [used, setUsed] = useState<number | null>(null)
   useEffect(() => {
     let stopped = false
-    const load = () => void window.buildlog.getUsage().then((rows) => !stopped && setUsed(usedTokens(sumTokens(rows.filter((r) => r.sessionId === sessionId).map((r) => r.tokens)))), () => {})
+    const load = () => void window.buildlog.getSessionTokens(sessionId).then((n) => !stopped && setUsed(n), () => {})
     load()
-    const off = window.buildlog.onChanged((ids) => ids.includes(sessionId) && load())
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const off = window.buildlog.onChanged((ids) => {
+      if (!ids.includes(sessionId)) return
+      timer ??= setTimeout(() => {
+        timer = undefined
+        load()
+      }, 2_000)
+    })
     return () => {
       stopped = true
+      clearTimeout(timer)
       off()
     }
   }, [sessionId])

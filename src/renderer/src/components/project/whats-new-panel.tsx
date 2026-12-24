@@ -48,7 +48,7 @@ interface WhatsNewPanelProps {
 }
 
 export function WhatsNewPanel({ project, onOpen }: WhatsNewPanelProps) {
-  const { news, error, syncing, sync, loadMore } = useWhatsNew(project.id)
+  const { news, error, syncing, sync, atMost, loadMore } = useWhatsNew(project)
   if (!news) {
     if (error) return <Message title="What’s new could not be loaded" text={error} />
     return (
@@ -63,17 +63,19 @@ export function WhatsNewPanel({ project, onOpen }: WhatsNewPanelProps) {
     }
     return <WhatsNewSessions projectId={project.id} changes={news.changes} onOpen={onOpen} />
   }
-  return <WhatsNewGit projectId={project.id} news={news} loadError={error} syncing={syncing} onSync={sync} onLoadMore={loadMore} onOpen={onOpen} />
+  return <WhatsNewGit projectId={project.id} news={news} loadError={error} syncing={syncing} onSync={sync} atMost={atMost} onLoadMore={loadMore} onOpen={onOpen} />
 }
 
 function WhatsNewGit({
-  projectId, news, loadError, syncing, onSync, onLoadMore, onOpen,
+  projectId, news, loadError, syncing, onSync, atMost, onLoadMore, onOpen,
 }: {
   projectId: string
   news: ProjectNews
   loadError: string | null
   syncing: boolean
   onSync: () => void
+  /** How many commits are read at most, once that many are asked for. */
+  atMost: number | null
   onLoadMore: () => void
   onOpen: WhatsNewPanelProps['onOpen']
 }) {
@@ -276,7 +278,7 @@ function WhatsNewGit({
           ))}
           {news.hasMore && (
             <div className="pt-5">
-              <Button variant="outline" size="sm" onClick={onLoadMore}>Show more commits</Button>
+              {atMost ? <p className="text-sm text-muted-foreground">Showing the latest {whole(atMost)} commits.</p> : <Button variant="outline" size="sm" onClick={onLoadMore}>Show more commits</Button>}
             </div>
           )}
         </div>

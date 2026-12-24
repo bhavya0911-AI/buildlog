@@ -619,6 +619,8 @@ export interface BuildlogApi {
   /** The tokens of every request, each counted once. */
   getT3Usage(): Promise<T3Summary | null>
   getUsage(): Promise<UsageRow[]>
+  /** The tokens one session used, counted as on the Usage page. */
+  getSessionTokens(sessionId: string): Promise<number>
   /** Your Claude plan's limits, as Claude Code last passed them on. */
   getPlanLimits(): Promise<PlanLimits | null>
   /** Every agent's limits as last known. Newer ones follow through `onProviderLimits`. */

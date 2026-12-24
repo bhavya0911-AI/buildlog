@@ -1,6 +1,6 @@
 import { useEnabledProviders } from '@/components/providers'
 import { AppLogo } from '@/components/app-logo'
-import { useProviderLimits } from '@/hooks/use-usage'
+import { LIMITS_UNREAD, useProviderLimits } from '@/hooks/use-usage'
 import { ago, dayKey, duration, percent, time, weekday } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useState } from 'react'
@@ -50,11 +50,10 @@ function Limit({ limit, color }: { limit: PlanLimit; color?: string }) {
 }
 
 function ProviderBlock({ id, limits }: { id: AgentId; limits: PlanLimits | undefined }) {
-  const label = id === 'chatgpt' ? 'Codex' : AGENT_NAMES[id]
   return (
     <div data-provider-limits className="flex flex-col gap-2.5">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 font-medium"><AppLogo app={id} />{label}</span>
+        <span className="inline-flex items-center gap-1.5 font-medium"><AppLogo app={id} />{AGENT_NAMES[id]}</span>
         {limits && <span className="text-xs text-subtle">Updated {ago(limits.at)}</span>}
       </div>
       {!limits ? (
@@ -89,7 +88,7 @@ export function PlanLimitsSection({ className, agent }: { className?: string; ag
         <h2 className="font-medium">Plan limits</h2>
         <button className="text-xs text-muted-foreground hover:underline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? 'Brief' : 'Details'}</button>
       </div>
-      {!expanded ? <div className="grid grid-cols-[1fr_auto_auto] items-center gap-x-3 gap-y-2 text-xs tabular-nums">
+      {!expanded && all !== LIMITS_UNREAD && !enabled.some((id) => all[id]) ? <p className="text-muted-foreground">Not known yet. They appear once a provider’s command line tool is signed in.</p> : !expanded ? <div className="grid grid-cols-[1fr_auto_auto] items-center gap-x-3 gap-y-2 text-xs tabular-nums">
         <span>Used</span><span>5 hours</span><span>Week</span>
         {enabled.map(id => <div key={id} className="contents">
           <span className="flex items-center gap-1"><AppLogo app={id} />{AGENT_NAMES[id]}</span>

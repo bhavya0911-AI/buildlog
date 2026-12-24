@@ -1,9 +1,10 @@
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useMemo, useRef, useState } from 'react'
 import { BookOpenTextIcon, CalendarIcon, LayersIcon, MessageSquareIcon, SquarePenIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SessionHeadings, SessionRow } from '@/components/home'
+import { VirtualRows } from '@/components/virtual-rows'
 import { ProjectTimeline } from '@/components/project/project-timeline'
 import { Fact, Facts, TitleBar, TitleBarRow } from '@/components/title-bar'
 import { useAiJob } from '@/hooks/use-ai-job'
@@ -32,6 +33,8 @@ export function ProjectView({ project, tab: selectedTab, onTab, claude, onCheckC
   const tab = !ai && selectedTab === 'story' ? 'sessions' : selectedTab
   const job = useAiJob(`story:${project.id}`)
   const [choosing, setChoosing] = useState(false)
+  const scroller = useRef<HTMLDivElement>(null)
+  const groups = useMemo(() => [{ key: 'all', rows: project.sessions }], [project.sessions])
   const running = job.state.phase === 'running'
   const requests = project.sessions.reduce((n, s) => n + s.promptCount, 0)
   return (
@@ -64,12 +67,12 @@ export function ProjectView({ project, tab: selectedTab, onTab, claude, onCheckC
         </div>
       </TitleBarRow>
       <Suspense>{tab === 'sessions' ? (
-        <div className="scroll-area min-h-0 flex-1 border-t">
+        <div ref={scroller} className="scroll-area [overflow-anchor:none] min-h-0 flex-1 border-t">
           <div className="w-full max-w-[110rem] px-5 pb-16 md:px-8">
             <SessionHeadings><span className="truncate" title={project.path}>{project.path}</span></SessionHeadings>
-            <ul className="pt-2">
-              {project.sessions.map((session) => <SessionRow key={session.id} session={session} project={false} onOpen={() => onOpen(session.id)} />)}
-            </ul>
+            <div className="pt-2">
+              <VirtualRows scroller={scroller} groups={groups} guess={60} row={(session) => <SessionRow session={session} project={false} onOpen={() => onOpen(session.id)} />} />
+            </div>
           </div>
         </div>
       ) : tab === 'timeline' ? (

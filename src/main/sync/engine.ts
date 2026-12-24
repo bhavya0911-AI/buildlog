@@ -35,6 +35,8 @@ export class SyncEngine {
   private roots: Root[] = []
   private antigravity: Root[] = []
   private t3?: Root
+  /** What T3 Code held at the last full scan. Its database is not watched, so a change to a transcript says nothing about it. */
+  private t3Seen: T3Conversation[] | null = null
   /** Antigravity helpers whose conversation is not known yet, by size and time, so they are not read again and again. */
   private orphans = new Map<string, string>()
   private watchers = new Map<string, FSWatcher>()
@@ -42,7 +44,7 @@ export class SyncEngine {
   private poll: NodeJS.Timeout | null = null
   private pending: NodeJS.Timeout | null = null
   private running: Promise<void> | null = null
-  private again: { force: Set<string> } | null = null
+  private again: { force: Set<string>; full: boolean } | null = null
   private stopped = false
   private progress: SyncStatus['progress'] = null
   private phase: SyncStatus['phase'] = 'starting'
@@ -75,19 +77,20 @@ export class SyncEngine {
     if (this.pending) clearTimeout(this.pending)
   }
 
-  /** Bring everything up to date. Calls made during a scan share one follow-up scan. */
-  scan(force: string[] = []): Promise<void> {
+  /** Bring everything up to date. Calls made during a scan share one follow-up scan. Only a full one asks T3 Code's database again. */
+  scan(force: string[] = [], full = true): Promise<void> {
     if (this.running) {
-      this.again ??= { force: new Set() }
+      this.again ??= { force: new Set(), full: false }
+      this.again.full ||= full
       for (const id of force) this.again.force.add(id)
       return this.running
     }
     this.running = (async () => {
-      let wanted = new Set(force)
+      let wanted = { force: new Set(force), full }
       do {
         this.again = null
-        await this.run(wanted)
-        wanted = (this.again as { force: Set<string> } | null)?.force ?? new Set()
+        await this.run(wanted.force, wanted.full)
+        wanted = (this.again as typeof wanted | null) ?? { force: new Set(), full: false }
       } while (this.again && !this.stopped)
     })().finally(() => {
       this.running = null
@@ -147,11 +150,11 @@ export class SyncEngine {
     // Not reset by later events, so a busy session still syncs several times a second.
     this.pending ??= setTimeout(() => {
       this.pending = null
-      void this.scan()
+      void this.scan([], false)
     }, DEBOUNCE)
   }
 
-  private async run(force: Set<string>): Promise<void> {
+  private async run(force: Set<string>, full: boolean): Promise<void> {
     if (this.stopped) return
     // Looked up every time: the folder may have appeared since the last scan.
     this.locate()
@@ -163,7 +166,11 @@ export class SyncEngine {
     const changed: string[] = []
     const threads = new Map<string, T3Conversation>()
     try {
-      for (const file of findT3(this.t3!)) {
+      if (full || !this.t3Seen) {
+        this.t3Seen = null
+        this.t3Seen = findT3(this.t3!)
+      }
+      for (const file of this.t3Seen) {
         if (!deleted.has(file.id)) threads.set(file.id, file)
       }
       this.errors.delete('t3')

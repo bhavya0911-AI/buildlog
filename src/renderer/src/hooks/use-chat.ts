@@ -1,10 +1,15 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { chatState, type ChatEvent, type ChatSnapshot, type Elsewhere } from '@shared/chat'
+import { chatState, type ChatEvent, type ChatOptions, type ChatSnapshot, type Elsewhere } from '@shared/chat'
 import { whileVisible } from '@/lib/visible'
 
 const api = window.buildlog
 const chats = new Map<string, ChatSnapshot>()
 const listeners = new Set<() => void>()
+/** Chats on screen. They stay as they are when the app lets go of them, until you look at something else. */
+const open = new Map<string, number>()
+const letGo = new Set<string>()
+/** The mode and model of chats that were let go, so the next message does not go out under another chat's. */
+const kept = new Map<string, ChatOptions>()
 let version = 0
 let ready = false
 const early: ChatEvent[] = []
@@ -16,7 +21,20 @@ const bump = () => {
 
 function apply(event: ChatEvent): void {
   if (event.type === 'chat') {
+    letGo.delete(event.chat.sessionId)
+    kept.delete(event.chat.sessionId)
     chats.set(event.chat.sessionId, { ...event.chat, turns: chats.get(event.chat.sessionId)?.turns ?? [] })
+    return
+  }
+  if (event.type === 'gone') {
+    const known = chats.get(event.sessionId)
+    if (event.saved && known) kept.set(event.sessionId, known.options)
+    else kept.delete(event.sessionId)
+    if (event.saved && open.has(event.sessionId)) letGo.add(event.sessionId)
+    else {
+      letGo.delete(event.sessionId)
+      chats.delete(event.sessionId)
+    }
     return
   }
   const chat = chats.get(event.sessionId)
@@ -59,6 +77,32 @@ export function useChatVersion(): number {
 
 export function useChat(sessionId: string): ChatSnapshot | undefined {
   return useSyncExternalStore(subscribe, () => chats.get(sessionId))
+}
+
+/** For the page that shows a chat. */
+export function useOpenChat(sessionId: string): { chat: ChatSnapshot | undefined; options: ChatOptions | undefined } {
+  useEffect(() => {
+    open.set(sessionId, (open.get(sessionId) ?? 0) + 1)
+    return () => {
+      const left = open.get(sessionId)! - 1
+      if (left) return void open.set(sessionId, left)
+      open.delete(sessionId)
+      if (letGo.delete(sessionId)) {
+        chats.delete(sessionId)
+        bump()
+      }
+    }
+  }, [sessionId])
+  const chat = useChat(sessionId)
+  const options = useSyncExternalStore(subscribe, () => kept.get(sessionId))
+  return { chat, options: options ?? chat?.options }
+}
+
+/** A chat that was let go has nobody else to remember its new mode or model. */
+export function keepOptions(sessionId: string, options: ChatOptions): void {
+  if (!kept.has(sessionId)) return
+  kept.set(sessionId, options)
+  bump()
 }
 
 /** For the sidebar: is Claude working here, or waiting for you? */

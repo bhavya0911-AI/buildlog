@@ -19,14 +19,18 @@ interface Options {
   /** Drawn wherever they are, because they hold something that would be lost. */
   keep?: ReadonlySet<string>
   memory?: RowMemory
+  /** What the list is sorted and filtered by. When that changes, a list you had scrolled into starts from its first row again. */
+  order?: string
 }
+/** Room for a sticky heading above the first row. */
+const ABOVE = 48
 const NONE: ReadonlySet<string> = new Set()
 
 /**
  * Keeps only the rows near the view on the page. Heights are measured as rows appear, and the row you are
  * looking at stays where it is while anything above it changes.
  */
-export function useRows({ scroller, list, groups, guess, keep = NONE, memory }: Options) {
+export function useRows({ scroller, list, groups, guess, keep = NONE, memory, order }: Options) {
   const own = useRef<RowMemory | null>(null)
   const kept = memory ?? (own.current ??= rowMemory())
   const [view, setView] = useState({ from: 0, to: 1_600 })
@@ -138,6 +142,21 @@ export function useRows({ scroller, list, groups, guess, keep = NONE, memory }: 
     look()
   }, [scroller, list, look])
 
+  const sorted = useRef(order)
+  useLayoutEffect(() => {
+    const box = scroller.current
+    if (sorted.current === order || !box || !list.current) return
+    sorted.current = order
+    kept.anchor = null
+    const above = list.current.getBoundingClientRect().top - box.getBoundingClientRect().top - ABOVE
+    if (above < 0) {
+      box.scrollTop += above
+      const first = ids.current.find((g) => g.ids.length)?.ids[0]
+      // Held by its first row, because the heights of the others may still be guesses.
+      if (first !== undefined) kept.anchor = { id: first, offset: list.current.getBoundingClientRect().top - box.getBoundingClientRect().top + topOf(now.current, first)! }
+    }
+    last.current = box.scrollTop
+  }, [order, scroller, list, kept])
   useLayoutEffect(settle)
   useLayoutEffect(() => {
     const box = scroller.current

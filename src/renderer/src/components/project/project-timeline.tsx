@@ -14,7 +14,7 @@ interface Props {
 }
 
 export function ProjectTimeline({ project, onOpen }: Props) {
-  const { data, error } = useProjectData(project.id, window.buildlog.projectTimeline)
+  const { data, error } = useProjectData(project, window.buildlog.projectTimeline)
   const [jump] = useState(() => {
     const entryId = resumeAt.get(project.id)
     return entryId ? { entryId, nonce: 1 } : null

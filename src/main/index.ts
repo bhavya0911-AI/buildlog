@@ -13,13 +13,13 @@ import { CHAT_FLAGS, ClaudeAgent } from './chat/claude'
 import { ChatManager, type ChatPlace } from './chat/manager'
 import { withChats } from './chat/pending'
 import { sessionCwd } from './chat/where'
-import { CHAT_MODES, IMAGE_COUNT, IMAGE_LIMIT, IMAGE_TYPES, type ChatAnswer, type ChatImage, type ChatOptions } from '@shared/chat'
+import { CHAT_MODES, IMAGE_COUNT, IMAGE_LIMIT, IMAGE_TYPES, type AgentId, type ChatAnswer, type ChatImage, type ChatOptions } from '@shared/chat'
 import { LimitReader } from './limits'
 import { AGENTS } from '@shared/chat'
 import { mergeLimits, type ProviderLimits } from '@shared/usage'
 import { t3Summary } from './t3-usage'
 import { projectTimeline } from './project-timeline'
-import { projectNews, syncProjectNews } from './project-news'
+import { forgetNews, projectNews, syncProjectNews } from './project-news'
 import { PROJECTS, Store } from './db'
 import { exportName, toJson, toMarkdown } from './export'
 import { storyFileName, storyJson, storyMarkdown } from './story/export'
@@ -81,7 +81,7 @@ const allProjects = (busy: ReadonlySet<string> = new Set()) => withChats(store.p
 
 function session(id: unknown): SessionSummary {
   // A session started in the chat may not be saved yet, so then the whole list is needed.
-  const found = typeof id !== 'string' ? null : chats.starting().length ? allProjects().flatMap((p) => p.sessions).find((s) => s.id === id) : store.session(id, liveSessions())
+  const found = typeof id !== 'string' ? null : store.session(id, liveSessions()) ?? (chats.has(id) ? allProjects().flatMap((p) => p.sessions).find((s) => s.id === id) : null)
   if (!found) throw new Error('That session is not in Buildlog any more.')
   return found
 }
@@ -91,7 +91,8 @@ function visibleProject(p: ProjectSummary, enabled = store.settings().enabledPro
 }
 
 function project(id: unknown): ProjectSummary {
-  const found = chats.starting().length ? allProjects().find((p) => p.id === id) : store.projects(liveSessions(), undefined, String(id))[0]
+  const unread = chats.starting().filter((c) => c.projectId === id && !store.session(c.sessionId))
+  const found = withChats(store.projects(liveSessions(), undefined, String(id)), unread).find((p) => p.id === id)
   if (!found) throw new Error('That project is not in Buildlog any more.')
   return visibleProject(found)
 }
@@ -149,12 +150,18 @@ function registerIpc(): void {
     send('changed', [])
   })
   handle('delete-session', (id) => {
-    store.deleteSession(session(id).id)
+    const target = session(id).id
+    chats.forget(target)
+    store.deleteSession(target)
     send('changed', [])
   })
   handle('delete-project', (id) => {
     const target = project(id).id
-    store.deleteProject(target)
+    // Some may not have been read from their transcripts yet. They must not come back with the next sync.
+    const own = chats.starting().filter((chat) => chat.projectId === target).map((chat) => chat.sessionId)
+    for (const id of own) chats.forget(id)
+    store.deleteProject(target, own)
+    forgetNews(target)
     send('changed', [])
     send('plan-changed', { projectId: target, removed: true })
   })
@@ -174,6 +181,7 @@ function registerIpc(): void {
   })
   handle('t3-usage', () => t3Summary(join(homedir(), '.t3', 'userdata')))
   handle('usage', () => store.usage())
+  handle('session-tokens', (id) => store.sessionTokens(String(id)))
   handle('plan-limits', () => store.limits())
   handle('provider-limits', () => {
     limits.refresh(false, store.settings().enabledProviders ?? [])
@@ -261,7 +269,7 @@ function registerIpc(): void {
     if (!known) throw new Error('Choose the folder first.')
     if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new Error(`The folder ${folder} is not there any more.`)
     const text = chatText(prompt)
-    const attachments = chatImages(images)
+    const attachments = chatImages(images, agent)
     const clean = chatOptions(options)
     if (agent !== 'claude') {
       const prev = store.settings().providerOptions ?? {}
@@ -276,7 +284,7 @@ function registerIpc(): void {
     const s = session(id)
     const place = chats.has(s.id) ? undefined : placeFor(s)
     if (elsewhere(s.id) === 'busy') throw new Error('Another app is working in this session. Wait until it is done there.')
-    await chats.send(s.id, chatText(prompt), chatImages(images), chatOptions(options), place, s.agent)
+    await chats.send(s.id, chatText(prompt), chatImages(images, s.agent), chatOptions(options), place, s.agent)
   })
   handle('answer-chat', (id, block, answer: ChatAnswer) => chats.answer(String(id), String(block), chatAnswer(answer)))
   handle('stop-chat', (id) => chats.stop(String(id)))
@@ -376,7 +384,8 @@ function chatText(text: unknown): string {
   if (clean.length > 400_000) throw new Error('This message is too long to send.')
   return clean
 }
-function chatImages(images: unknown): ChatImage[] {
+function chatImages(images: unknown, agent: AgentId): ChatImage[] {
+  if (agent !== 'claude' && Array.isArray(images) && images.length) throw new Error('Images can only be sent to Claude.')
   if (!Array.isArray(images)) return []
   if (images.length > IMAGE_COUNT) throw new Error(`Attach up to ${IMAGE_COUNT} images at a time.`)
   return images.map((image) => {
@@ -475,6 +484,7 @@ async function start(): Promise<void> {
     models: (models) => void (models.length && store.saveSettings({ chatModels: models })),
     limits: (limits) => learnLimits({ claude: mergeLimits(store.limits(), limits) }),
     window: (model, size) => store.saveWindow(model, size),
+    stored: (id, since) => store.hasReply(id, since),
   })
   registerIpc()
   // Quitting ends Claude's work mid-way, so the window asks first when there is any.

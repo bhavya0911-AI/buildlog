@@ -115,3 +115,14 @@ it('assigns Codex and native helper samples only once and refreshes when usage a
   await engine.scan()
   expect(store.entries(id)[0]?.tokens).toEqual({ read: 20, reused: 40, written: 6 })
 })
+
+it('leaves T3 Code alone when only a transcript changed, and keeps what it knew', async () => {
+  thread('c', 'codex')
+  await engine.scan()
+  thread('d', 'codex')
+  await engine.scan([], false)
+  expect(store.projects()[0]!.sessions).toHaveLength(1)
+  expect(store.projects()[0]!.sessions[0]!.syncState).not.toBe('archived')
+  await engine.scan()
+  expect(store.projects()[0]!.sessions).toHaveLength(2)
+})

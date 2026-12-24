@@ -5,6 +5,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { fullDate, tokenCount, whole } from '@/lib/format'
 import { lastDays, lastHours, usageTotals } from '@/lib/usage'
 import { Days } from './usage-days'
+import { PlanLimitsSection } from './meter'
 
 const providerName = (name: string) => ({ codex: 'ChatGPT (Codex)', antigravity: 'Antigravity', claude: 'Claude' }[name] ?? name)
 const dollars = (n: number | null) => n === null ? '—' : n.toLocaleString('en-US', { style: 'currency', currency: 'USD' })
@@ -60,8 +61,11 @@ export function T3Overview({ summary }: { summary: T3Summary }) {
           </ToggleGroup>
         </div>
         <div className="text-xs text-muted-foreground">{new Date(from).toLocaleDateString()} – {new Date(end).toLocaleDateString()} {Number(span) > length && `· Only ${length} ${length === 1 ? 'day' : 'days'} available`} · {summary.zone} · T3 snapshot from {fullDate(summary.at)}</div>
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div className="grid gap-x-12 gap-y-6 lg:grid-cols-[minmax(0,1fr)_17rem]">
+        <div className="grid grid-cols-2 content-start gap-4">
           {metrics.map(([label, value]) => <div key={label}><h2 className="text-sm text-muted-foreground">{label}</h2><p className="mt-1 text-xl font-semibold tabular-nums">{value}</p></div>)}
+        </div>
+        <PlanLimitsSection className="text-sm" />
         </div>
         <Days rows={rows} days={days} unit={hourly ? 'hour' : 'day'} aggregate />
         {hourly && totals.total > 0 && rows.length === 0 && (

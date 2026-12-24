@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CheckIcon, FolderPlusIcon, RefreshCwIcon, TriangleAlertIcon, XIcon, MinusIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -23,6 +23,7 @@ interface SettingsDialogProps {
 }
 
 export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRoot, sync, claude, onCheckClaude }: SettingsDialogProps) {
+  const popup = useRef<HTMLDivElement>(null)
   const [info, setInfo] = useState<DataInfo | null>(null)
   const [providers, setProviders] = useState<Partial<Record<'antigravity' | 'chatgpt', ProviderStatus | null>>>({})
   const [adding, setAdding] = useState(false)
@@ -75,7 +76,8 @@ export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRo
   }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[86vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
+      {/* Otherwise the first theme gets the focus, and looks chosen. */}
+      <DialogContent ref={popup} initialFocus={popup} className="flex max-h-[86vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
         <DialogHeader className="px-5 pt-5 pb-4">
           <DialogTitle>Settings</DialogTitle>
           <DialogDescription className="sr-only">Appearance, syncing, provider connections and data.</DialogDescription>
@@ -138,7 +140,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onUpdate, onAddRo
                 })}
               </ul>
               {sync?.roots.some((root) => root.exists && root.source === 'T3 Code') && <p className="text-xs text-muted-foreground">Continue imported T3 Code conversations in T3 Code.</p>}
-              {!!sync?.errors.length && <p className="text-sm text-destructive">{sync.errors[0]}</p>}
+              {!!sync?.errors.length && <ul className="scroll-area flex max-h-32 flex-col gap-1 text-sm wrap-break-word text-destructive">{sync.errors.map((error, i) => <li key={i}>{error}</li>)}</ul>}
             </FieldSet>
           </Group>
           <Separator />

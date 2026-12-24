@@ -4,6 +4,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group'
 import { toast } from '@/components/ui/toast'
 import { Hint } from '@/components/hint'
+import { getDraft, setDraft, useDraft } from '@/lib/drafts'
 import { IMAGE_COUNT, IMAGE_LIMIT, IMAGE_TYPES, PROVIDER_MODES, type AgentId, type ChatImage, type ChatMode, type ChatModel, type ChatOptions } from '@shared/chat'
 
 export const MODES = PROVIDER_MODES.claude
@@ -16,8 +17,8 @@ interface ComposerProps {
   onOptions: (options: ChatOptions) => void
   running: boolean
   waiting?: boolean
-  draft: string
-  onDraft: (text: string) => void
+  /** Which unsent message this is, in lib/drafts. */
+  draftKey: string
   onSend: (text: string, images: ChatImage[]) => void
   onStop: () => void
   placeholder: string
@@ -38,10 +39,15 @@ function readImage(file: File): Promise<ChatImage> {
   })
 }
 
-export function Composer({ agent, claude = agent ? agent === 'claude' : true, options, models, onOptions, running, waiting, draft, onDraft, onSend, onStop, placeholder, note, rows = 1, meter }: ComposerProps) {
+export function Composer({ agent, claude = agent ? agent === 'claude' : true, options, models, onOptions, running, waiting, draftKey, onSend, onStop, placeholder, note, rows = 1, meter }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
-  const [images, setImages] = useState<ChatImage[]>([])
+  const { text: draft, images } = useDraft(draftKey)
+  // Pictures take a moment to read. Sending waits for them, so none is left behind.
+  const [reading, setReading] = useState(0)
+  const unfit = !claude && images.length > 0
+  const sendable = !!draft.trim() && !reading && !unfit
+  const setImages = (images: ChatImage[]) => setDraft(draftKey, { images })
   useEffect(() => {
     if (draft) input.current?.focus()
   }, [draft])
@@ -49,15 +55,16 @@ export function Composer({ agent, claude = agent ? agent === 'claude' : true, op
   const attach = async (files: File[]) => {
     const room = IMAGE_COUNT - images.length
     if (files.length > room) toast.add({ title: `Attach up to ${IMAGE_COUNT} images at a time`, type: 'error' })
+    setReading((n) => n + 1)
     const read = await Promise.allSettled(files.slice(0, room).map(readImage))
+    setReading((n) => n - 1)
     for (const r of read) if (r.status === 'rejected') toast.add({ title: 'That image was not attached', description: r.reason instanceof Error ? r.reason.message : undefined, type: 'error' })
     const added = read.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
-    if (added.length) setImages((list) => [...list, ...added].slice(0, IMAGE_COUNT))
+    if (added.length) setImages([...getDraft(draftKey).images, ...added].slice(0, IMAGE_COUNT))
   }
   const submit = () => {
-    if (!draft.trim() || running) return
+    if (!sendable || running) return
     onSend(draft.trim(), images)
-    setImages([])
   }
   const who: AgentId = agent ?? (claude ? 'claude' : 'chatgpt')
   const modes = PROVIDER_MODES[who]
@@ -76,10 +83,11 @@ export function Composer({ agent, claude = agent ? agent === 'claude' : true, op
                 <button type="button" aria-label={`Remove ${image.name}`} onClick={() => setImages(images.filter((_, j) => j !== i))} className="grid size-5 shrink-0 place-items-center rounded-sm text-subtle outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"><XIcon className="size-3" /></button>
               </span>
             ))}
+            {unfit && <span role="status" className="text-xs font-normal text-muted-foreground">Images can only be sent to Claude. Remove {images.length === 1 ? 'it' : 'them'} to send this here.</span>}
           </InputGroupAddon>
         )}
         <InputGroupTextarea ref={input} autoFocus rows={rows} value={draft} aria-label="Your message" placeholder={placeholder} className="max-h-56 min-h-10 text-base" style={rows > 1 ? { minHeight: '5.25rem' } : undefined}
-          onChange={(e) => onDraft(e.target.value)}
+          onChange={(e) => setDraft(draftKey, { text: e.target.value })}
           onPaste={(e) => {
             const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'))
             if (!claude || !files.length) return
@@ -111,7 +119,7 @@ export function Composer({ agent, claude = agent ? agent === 'claude' : true, op
           {running ? (
             <Hint label="Stop response" side="top"><InputGroupButton size="icon-xs" variant="outline" aria-label={waiting ? 'Stop response' : 'Stop'} onClick={onStop}><SquareIcon className="size-2.5! fill-current" /></InputGroupButton></Hint>
           ) : (
-            <InputGroupButton type="submit" size="icon-xs" variant="default" aria-label="Send" aria-disabled={!draft.trim()} className="aria-disabled:opacity-40"><ArrowUpIcon /></InputGroupButton>
+            <InputGroupButton type="submit" size="icon-xs" variant="default" aria-label="Send" aria-disabled={!sendable} className="aria-disabled:opacity-40"><ArrowUpIcon /></InputGroupButton>
           )}
         </InputGroupAddon>
       </InputGroup>

@@ -250,6 +250,13 @@ describe('git commits and synced PRs in What is new', () => {
     // Commit grouped inside PR #4 is no longer duplicated in standalone commits; second commit stays standalone.
     expect(synced.commits.map((c) => c.subject)).toEqual(['Fix comma formatting to millions'])
 
+    // A log that cannot be read is an error, never an empty history.
+    const broken = { exec: async (file: string, args: string[], cwd: string) => {
+      if (args[0] === 'log') throw new Error('timed out')
+      return execAsync(file, args, cwd)
+    } }
+    await expect(projectNews(store, gitProj, broken)).rejects.toThrow('The Git history could not be read. timed out')
+
     // Cached PRs survive subsequent projectNews() reads without invoking gh again.
     const cached = await projectNews(store, gitProj)
     expect(cached.prs).toHaveLength(1)

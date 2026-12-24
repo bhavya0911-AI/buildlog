@@ -133,6 +133,13 @@ describe('deleting', () => {
     expect(shown()).toEqual(['shop 7', 'blog 4'])
   })
 
+  it('does not bring back a session of a removed project that was not read before', async () => {
+    make(8, '/work/shop', 8).save(root)
+    store.deleteProject('/work/shop', [id(8)])
+    await engine.scan()
+    expect(shown()).toEqual(['blog 4'])
+  })
+
   it('does not call a deleted session a gap in a story', () => {
     store.deleteSession(id(3))
     const all = store.projects()

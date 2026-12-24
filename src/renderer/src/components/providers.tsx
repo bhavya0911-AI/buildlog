@@ -3,6 +3,8 @@ import { AGENTS, AGENT_NAMES, type AgentId } from '@shared/chat'
 import type { ProjectSummary } from '@shared/types'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog'
 import { Button } from './ui/button'
+import { Checkbox } from './ui/checkbox'
+import { Spinner } from './ui/spinner'
 import { AppLogo } from './app-logo'
 
 export const EnabledProviders = createContext<readonly AgentId[]>([])
@@ -28,9 +30,9 @@ export function ProviderSetup({ projects, onSave }: { projects: ProjectSummary[]
           <DialogTitle>Choose your providers</DialogTitle>
           <DialogDescription>Buildlog checks for local tools and saved sessions. Change your selection or sign in later in Settings.</DialogDescription>
         </DialogHeader>
-        {!installed ? <p>Checking providers…</p> : !found.length ? <p>No providers found. You can add one in Settings.</p> : found.map(id => (
-          <label key={id} className="flex cursor-pointer items-center gap-3 rounded-lg border p-3 text-sm">
-            <input type="checkbox" checked={selected.includes(id)} onChange={e => setExcluded(e.target.checked ? excluded.filter(x => x !== id) : [...excluded, id])} />
+        {!installed ? <p role="status" className="flex items-center gap-2 text-muted-foreground"><Spinner />Checking providers</p> : !found.length ? <p className="text-muted-foreground">No providers found. You can add one in Settings.</p> : found.map(id => (
+          <label key={id} className="flex cursor-pointer items-center gap-3 rounded-lg border p-3 text-sm hover:bg-muted/60">
+            <Checkbox checked={selected.includes(id)} onCheckedChange={on => setExcluded(on ? excluded.filter(x => x !== id) : [...excluded, id])} />
             <AppLogo app={id} />{AGENT_NAMES[id]}
             <span className="ml-auto text-xs text-muted-foreground">{installed.includes(id) ? 'Installed' : 'Saved sessions'}</span>
           </label>

@@ -1,18 +1,20 @@
+import { GaugeIcon } from 'lucide-react'
 import { useEnabledProviders } from '@/components/providers'
 import { Hint } from '@/components/hint'
 import { HIGH, resetText } from '@/components/usage/meter'
-import { useProviderLimits } from '@/hooks/use-usage'
+import { LIMITS_UNREAD, useProviderLimits } from '@/hooks/use-usage'
 import { ago, percent } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import type { AgentId } from '@shared/chat'
+import { AGENTS, AGENT_NAMES, type AgentId } from '@shared/chat'
 import type { PlanLimits } from '@shared/usage'
 
 /** The colours of their marks, pulled from the active theme's CSS tokens. */
-const PROVIDERS: { id: AgentId; name: string; color: string }[] = [
-  { id: 'claude', name: 'Claude', color: '[--dial:var(--provider-claude)]' },
-  { id: 'chatgpt', name: 'Codex', color: '[--dial:var(--provider-chatgpt)]' },
-  { id: 'antigravity', name: 'Antigravity', color: '[--dial:var(--provider-antigravity)]' },
-]
+const COLOR: Record<AgentId, string> = {
+  claude: '[--dial:var(--provider-claude)]',
+  antigravity: '[--dial:var(--provider-antigravity)]',
+  chatgpt: '[--dial:var(--provider-chatgpt)]',
+}
+const PROVIDERS = AGENTS.map((id) => ({ id, name: AGENT_NAMES[id], color: COLOR[id] }))
 
 const SIZE = 48
 const MIDDLE = SIZE / 2
@@ -44,6 +46,14 @@ export function LimitRings({ onOpen }: { onOpen: () => void }) {
   const all = useProviderLimits()
   const enabled = useEnabledProviders()
   if (!enabled.length) return null
+  // Empty rings say nothing, so they make room until an agent has reported something.
+  if (all !== LIMITS_UNREAD && !enabled.some((id) => all[id])) return (
+    <Hint label="They appear once a provider’s command line tool is signed in.">
+      <button type="button" onClick={onOpen} className="mx-2 flex h-8 items-center gap-2 rounded-md px-2 text-left text-xs text-subtle outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring">
+        <GaugeIcon className="size-4 shrink-0" />Plan limits not known yet
+      </button>
+    </Hint>
+  )
   return (
     <div role="group" aria-label="Plan limits used" data-limit-group className="mx-2 grid grid-flow-col auto-cols-fr gap-1">
       {PROVIDERS.filter(p => enabled.includes(p.id)).map(({ id, name, color }) => {

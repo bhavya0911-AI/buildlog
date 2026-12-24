@@ -49,7 +49,11 @@ export function SessionView({ session, parentTitle, jump, claude, settings, onCh
   const { entries, error } = useEntries(session.id)
   const canChat = session.agent === 'claude' || session.id.startsWith('codex:') ||
     (session.agent === 'antigravity' && !session.id.startsWith('t3:') && (!session.sourcePath || session.sourcePath.includes('/antigravity-cli/')))
-  const [selectedTab, setTab] = useState<SessionTab>(startOn === 'chat' && !canChat ? 'timeline' : startOn)
+  const [selectedTab, setTab] = useState<SessionTab>(() => {
+    // The chat of a Claude Code that is missing or signed out has nothing to offer over the timeline.
+    const unavailable = session.agent === 'claude' && claude !== null && claude.state !== 'ready'
+    return startOn === 'chat' && (!canChat || unavailable) ? 'timeline' : startOn
+  })
   const [place] = useState(newPlace)
   const [beside, setBeside] = useState(true)
   const [syncing, setSyncing] = useState(false)

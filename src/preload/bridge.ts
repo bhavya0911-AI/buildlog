@@ -40,6 +40,7 @@ const api: BuildlogApi = {
   getEntry: call('entry'),
   getT3Usage: call('t3-usage'),
   getUsage: call('usage'),
+  getSessionTokens: call('session-tokens'),
   getPlanLimits: call('plan-limits'),
   getProviderLimits: call('provider-limits'),
   search: call('search'),

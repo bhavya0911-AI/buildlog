@@ -136,6 +136,8 @@ export type ChatEvent =
   | { type: 'block'; sessionId: string; turnId: string; block: ChatBlock }
   | { type: 'drop'; sessionId: string; turnId: string; blockId: string }
   | { type: 'status'; sessionId: string; turnId: string; status: TurnStatus }
+  /** Deleted, or finished long ago and now shown from what was saved. */
+  | { type: 'gone'; sessionId: string; /** It was let go because its transcript has all of it, not deleted. */ saved: boolean }
 
 export type ChatAnswer =
   | { kind: 'allow'; remember: boolean }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CheckIcon, ChevronRightIcon, FileTextIcon, GlobeIcon, ImageIcon, PencilIcon, SearchIcon, SquareTerminalIcon, WrenchIcon, XIcon, BotIcon } from 'lucide-react'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Button } from '@/components/ui/button'
@@ -15,7 +15,8 @@ import { Composer } from '@/components/chat/composer'
 import { SideTimeline } from '@/components/chat/side-timeline'
 import { ContextRing } from '@/components/usage/context-ring'
 import { errorText } from '@/hooks/use-ai-job'
-import { useChat, useElsewhere } from '@/hooks/use-chat'
+import { keepOptions, useElsewhere, useOpenChat } from '@/hooks/use-chat'
+import { restoreDraft, setDraft } from '@/lib/drafts'
 import { count } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useProvider } from '@/hooks/use-provider'
@@ -25,6 +26,7 @@ import { NO_PROJECT, type ClaudeStatus, type EntryDetail, type EntrySummary, typ
 const api = window.buildlog
 /** Older messages load when you ask for them. */
 const PAGE = 20
+const NO_TURNS: ChatTurn[] = []
 
 interface ChatPanelProps {
   session: SessionSummary
@@ -48,9 +50,8 @@ export function ChatPanel(props: ChatPanelProps) {
 }
 
 function ChatBody({ session, entries, beside, claude, options: saved, models, onOptions, onCheckClaude, onTimeline, onUsage }: ChatPanelProps) {
-  const chat = useChat(session.id)
+  const { chat, options: chosen } = useOpenChat(session.id)
   const { scrollToMessage } = useMessageScroller()
-  const [draft, setDraft] = useState('')
   const [shown, setShown] = useState(PAGE)
   const [here, setHere] = useState(false)
   const [target, setTarget] = useState<string | null>(null)
@@ -58,11 +59,12 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
   const name = AGENT_NAMES[session.agent]
   const provider = useProvider(session.agent, session.id)
   const providerModels = chat?.reasoning ? provider.models.map((model) => ({ ...model, ...chat.reasoning })) : provider.models
-  const options = isClaude ? chat?.options ?? saved : chat?.options ?? provider.options
+  const options = chosen ?? (isClaude ? saved : provider.options)
   const prompts = useMemo(() => entries.filter((e) => e.counted && e.kind === 'prompt'), [entries])
-  const recent = prompts.slice(-shown)
+  const recent = useMemo(() => prompts.slice(-shown), [prompts, shown])
   const details = useDetails(session.id, recent)
-  const live = chat?.turns ?? []
+  const live = chat?.turns ?? NO_TURNS
+  const liveIds = useMemo(() => new Set(live.map((t) => t.id)), [live])
   const turns = useMemo(() => merge(recent, details, live), [recent, details, live])
   const last = live.at(-1)
   const busy = last?.status === 'working' || last?.status === 'waiting'
@@ -84,14 +86,18 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
   const changeOptions = (next: ChatOptions) => {
     if (isClaude) onOptions(next)
     else provider.selectOptions(next)
+    keepOptions(session.id, next)
     void api.setChatOptions(session.id, next)
   }
+  const changeMode = useRef((_: ChatMode) => {})
+  changeMode.current = (mode) => changeOptions({ ...options, mode })
+  const onMode = useCallback((mode: ChatMode) => changeMode.current(mode), [])
   const send = async (text: string, images: ChatImage[]) => {
-    setDraft('')
+    setDraft(session.id, null)
     try {
       await api.sendChat(session.id, text, images, options)
     } catch (e) {
-      setDraft(text)
+      restoreDraft(session.id, { text, images })
       toast.add({ title: 'That was not sent', description: errorText(e), type: 'error' })
     }
   }
@@ -114,7 +120,7 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
                 <div className="flex justify-center pb-4"><Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => setShown(shown + PAGE)}>Show earlier messages</Button></div>
               )}
               {turns.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">Nothing was asked in this session yet.</p>}
-              {turns.map((turn) => <TurnView key={turn.id} turn={turn} sessionId={session.id} live={live.some((t) => t.id === turn.id)} options={options} onMode={(mode) => changeOptions({ ...options, mode })} />)}
+              {turns.map((turn) => <TurnView key={turn.id} turn={turn} sessionId={session.id} live={liveIds.has(turn.id)} mode={options.mode} onMode={onMode} />)}
             </MessageScrollerContent>
           </MessageScrollerViewport>
           <MessageScrollerButton />
@@ -140,7 +146,7 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
               text={elsewhere === 'busy' ? 'Wait until it is done there. You can carry on here once it finishes.' : 'If you continue here, the other app will not see the new messages until you open the session there again.'}
               action={elsewhere === 'idle' ? <Button variant="outline" size="sm" onClick={() => setHere(true)}>Continue here</Button> : undefined} />
           ) : (
-            <Composer agent={session.agent} claude={isClaude} meter={meter} options={options} models={isClaude ? models : providerModels} onOptions={changeOptions} running={busy} waiting={last?.status === 'waiting'} draft={draft} onDraft={setDraft} onSend={(text, images) => void send(text, images)} onStop={() => void api.stopChat(session.id)}
+            <Composer agent={session.agent} claude={isClaude} meter={meter} options={options} models={isClaude ? models : providerModels} onOptions={changeOptions} running={busy} waiting={last?.status === 'waiting'} draftKey={session.id} onSend={(text, images) => void send(text, images)} onStop={() => void api.stopChat(session.id)}
               placeholder={busy ? name + ' is working. Stop it to send something else' : 'Ask for a change, or ask a question'}
               note={<>{name} can change files in {where}. {isClaude && 'Uses your Claude plan.'}</>} />
           )}
@@ -166,7 +172,7 @@ function Notice({ title, text, action, live, meter }: { title: string; text: str
 /** Each request's details, for the ones on screen. A request that changes is read again. */
 function useDetails(sessionId: string, entries: EntrySummary[]): Map<string, EntryDetail | null> {
   const cache = useRef(new Map<string, { key: string; detail: EntryDetail | null }>())
-  const [, setVersion] = useState(0)
+  const [version, setVersion] = useState(0)
   useEffect(() => {
     let stopped = false
     const wanted = entries.filter((e) => cache.current.get(e.id)?.key !== `${e.endTs}:${e.status}`)
@@ -183,11 +189,22 @@ function useDetails(sessionId: string, entries: EntrySummary[]): Map<string, Ent
       stopped = true
     }
   }, [sessionId, entries])
-  return new Map(entries.map((e) => [e.id, cache.current.get(e.id)?.detail ?? null]))
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` goes up when the cache changes
+  return useMemo(() => new Map(entries.map((e) => [e.id, cache.current.get(e.id)?.detail ?? null])), [entries, version])
+}
+
+/** The same turn as long as nothing about it changed, so a reply being written does not draw the earlier ones again. */
+const made = new WeakMap<EntrySummary, { detail: EntryDetail | null; turn: ChatTurn }>()
+function pastTurn(e: EntrySummary, d: EntryDetail | null): ChatTurn {
+  const known = made.get(e)
+  if (known && known.detail === d) return known.turn
+  const turn = toTurn(e, d)
+  made.set(e, { detail: d, turn })
+  return turn
 }
 
 /** A request from the transcript, shown the way a chat would have shown it. */
-function pastTurn(e: EntrySummary, d: EntryDetail | null): ChatTurn {
+function toTurn(e: EntrySummary, d: EntryDetail | null): ChatTurn {
   const blocks: ChatBlock[] = []
   for (const [i, q] of (d?.decisions ?? []).entries()) blocks.push({ id: `${e.id}:q${i}`, type: 'ask', ask: { kind: 'question', questions: [{ question: q.question, header: '', options: [], multiSelect: false }] }, outcome: 'answered', reply: q.answer })
   for (const f of d?.files ?? []) blocks.push({ id: `${e.id}:${f.id}`, type: 'step', step: { kind: 'edit', label: f.kind === 'created' ? 'Created' : f.kind === 'deleted' ? 'Deleted' : 'Edited', detail: f.displayPath, code: true, status: 'done', patch: f.patch, additions: f.additions, deletions: f.deletions, output: null } })
@@ -208,7 +225,7 @@ function merge(entries: EntrySummary[], details: Map<string, EntryDetail | null>
   return [...list, ...live.filter((t) => !used.has(t.id) && (t.ts >= first || entries.length === 0))].sort((a, b) => a.ts - b.ts)
 }
 
-function TurnView({ turn, sessionId, live, options, onMode }: { turn: ChatTurn; sessionId: string; live: boolean; options: ChatOptions; onMode: (mode: ChatMode) => void }) {
+const TurnView = memo(function TurnView({ turn, sessionId, live, mode, onMode }: { turn: ChatTurn; sessionId: string; live: boolean; mode: ChatMode; onMode: (mode: ChatMode) => void }) {
   // Once you stop Claude, the question it was waiting on goes without saying.
   const groups = group(turn.status === 'stopped' ? turn.blocks.filter((b) => !(b.type === 'ask' && b.outcome === 'withdrawn')) : turn.blocks)
   const lastBlock = turn.blocks.at(-1)
@@ -227,9 +244,9 @@ function TurnView({ turn, sessionId, live, options, onMode }: { turn: ChatTurn; 
       <MessageScrollerItem messageId={`${turn.id}:reply`}>
         <Message>
           <MessageContent className="min-w-0 gap-3">
-            {groups.map((g) => (Array.isArray(g) ? <Steps key={g[0]!.id} steps={g} /> : <BlockView key={g.id} block={g} sessionId={sessionId} live={live && turn.status === 'waiting'} options={options} onMode={onMode} />))}
+            {groups.map((g) => (Array.isArray(g) ? <Steps key={g[0]!.id} steps={g} /> : <BlockView key={g.id} block={g} sessionId={sessionId} live={live && turn.status === 'waiting'} mode={mode} onMode={onMode} />))}
             {thinking && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner />{turn.blocks.length ? 'Working' : 'Thinking'}</p>}
-            {turn.status === 'working' && !live && <p className="flex items-center gap-2 text-sm text-muted-foreground"><LiveDot />Claude is working on this in another app.</p>}
+            {turn.status === 'working' && !live && <p className="flex items-center gap-2 text-sm text-muted-foreground"><LiveDot />An agent is working on this in another app.</p>}
             {turn.status === 'stopped' && <p className="text-sm text-muted-foreground">{live ? 'You stopped this response.' : 'This stopped before the reply finished.'}</p>}
             {failed && <p className="text-sm text-tone-fix">The agent could not finish this.</p>}
           </MessageContent>
@@ -237,7 +254,7 @@ function TurnView({ turn, sessionId, live, options, onMode }: { turn: ChatTurn; 
       </MessageScrollerItem>
     </>
   )
-}
+})
 
 type StepBlock = Extract<ChatBlock, { type: 'step' }>
 function group(blocks: ChatBlock[]): (ChatBlock | StepBlock[])[] {
@@ -253,7 +270,7 @@ function group(blocks: ChatBlock[]): (ChatBlock | StepBlock[])[] {
 const answer = (sessionId: string, blockId: string, value: ChatAnswer) =>
   void api.answerChat(sessionId, blockId, value).catch((e) => toast.add({ title: 'Your answer was not sent', description: errorText(e), type: 'error' }))
 
-function BlockView({ block, sessionId, live, options, onMode }: { block: ChatBlock; sessionId: string; live: boolean; options: ChatOptions; onMode: (mode: ChatMode) => void }) {
+function BlockView({ block, sessionId, live, mode, onMode }: { block: ChatBlock; sessionId: string; live: boolean; mode: ChatMode; onMode: (mode: ChatMode) => void }) {
   if (block.type === 'text') return <Markdown className="text-base leading-6">{block.text}</Markdown>
   if (block.type === 'note') return <p className={cn('text-sm', block.tone === 'error' ? 'text-tone-fix' : 'text-muted-foreground')}>{block.text}</p>
   if (block.type !== 'ask') return null
@@ -273,7 +290,7 @@ function BlockView({ block, sessionId, live, options, onMode }: { block: ChatBlo
       </section>
     )
   }
-  if (ask.kind === 'plan') return <PlanCard plan={ask.plan} onAnswer={(value) => { if (value.kind === 'plan' && value.approve && value.mode) onMode(value.mode); answer(sessionId, block.id, value) }} mode={options.mode} />
+  if (ask.kind === 'plan') return <PlanCard plan={ask.plan} onAnswer={(value) => { if (value.kind === 'plan' && value.approve && value.mode) onMode(value.mode); answer(sessionId, block.id, value) }} mode={mode} />
   return <Questions ask={ask} onAnswer={(answers) => answer(sessionId, block.id, { kind: 'answers', answers })} />
 }
 
@@ -291,7 +308,7 @@ function Answered({ ask, outcome, reply }: { ask: ChatAsk; outcome: Extract<Chat
     <p className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
       {outcome === 'withdrawn' ? null : ok ? <CheckIcon className="size-3.5 shrink-0 text-tone-ship" /> : <XIcon className="size-3.5 shrink-0 text-removed" />}
       <span className="min-w-0 truncate">
-        {outcome === 'withdrawn' ? 'Claude moved on without an answer' : ask.kind === 'plan' ? (ok ? 'You approved the plan' : reply ? `You asked for changes: ${reply}` : 'You asked for changes to the plan') : <>{ok ? 'You allowed' : 'You said no to'} <code className={cn(ask.code && 'font-mono text-xs')}>{ask.detail.split('\n')[0]}</code>{ok && reply ? ` ${reply}` : ''}</>}
+        {outcome === 'withdrawn' ? 'The agent moved on without an answer' : ask.kind === 'plan' ? (ok ? 'You approved the plan' : reply ? `You asked for changes: ${reply}` : 'You asked for changes to the plan') : <>{ok ? 'You allowed' : 'You said no to'} <code className={cn(ask.code && 'font-mono text-xs')}>{ask.detail.split('\n')[0]}</code>{ok && reply ? ` ${reply}` : ''}</>}
       </span>
     </p>
   )
@@ -301,15 +318,15 @@ function PlanCard({ plan, mode, onAnswer }: { plan: string; mode: ChatMode; onAn
   const [text, setText] = useState('')
   const next: ChatMode = mode === 'plan' ? 'auto' : mode
   return (
-    <section aria-label="Claude’s plan" className="rounded-lg border border-input p-3">
-      <h3 className="text-base font-medium">Claude’s plan</h3>
+    <section aria-label="Suggested plan" className="rounded-lg border border-input p-3">
+      <h3 className="text-base font-medium">Suggested plan</h3>
       <p className="text-sm text-muted-foreground">Nothing has changed yet. Start building, or say what to change.</p>
       <div className="scroll-area mt-2.5 max-h-96 rounded-md bg-muted px-3 py-2"><Markdown className="text-sm">{plan}</Markdown></div>
       <div className="mt-3 flex flex-wrap gap-2">
         <Button size="sm" onClick={() => onAnswer({ kind: 'plan', approve: true, mode: next })}>Start building</Button>
       </div>
       <form className="mt-2 flex items-center gap-2 border-t pt-2" onSubmit={(e) => { e.preventDefault(); onAnswer({ kind: 'plan', approve: false, feedback: text }) }}>
-        <input value={text} onChange={(e) => setText(e.target.value)} aria-label="What to change in the plan" placeholder="Or tell Claude what to change" className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-subtle" />
+        <input value={text} onChange={(e) => setText(e.target.value)} aria-label="What to change in the plan" placeholder="Or say what to change" className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-subtle" />
         <Button type="submit" size="xs" variant="ghost">Keep planning</Button>
       </form>
     </section>
@@ -324,7 +341,7 @@ function Questions({ ask, onAnswer }: { ask: Extract<ChatAsk, { kind: 'question'
   const complete = ask.questions.every((q) => value(q.question))
   const submit = () => complete && onAnswer(Object.fromEntries(ask.questions.map((q) => [q.question, value(q.question)])))
   return (
-    <section aria-label={ask.questions.length === 1 ? ask.questions[0]!.question : 'Claude’s questions'} className="flex flex-col gap-3 rounded-lg border border-input p-1.5">
+    <section aria-label={ask.questions.length === 1 ? ask.questions[0]!.question : 'Questions for you'} className="flex flex-col gap-3 rounded-lg border border-input p-1.5">
       {ask.questions.map((q) => (
         <div key={q.question}>
           <h3 className="px-2 pt-1.5 pb-2 text-base font-medium">{q.question}</h3>

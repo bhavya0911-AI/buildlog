@@ -113,6 +113,7 @@ Prompt and build from inside Buildlog, with the timeline next to the chat.
 - **New session.** Press **New session** (⌘N), pick a folder, then choose Claude, Antigravity or ChatGPT and a model. Antigravity uses the local `agy` CLI (`agy login`). ChatGPT uses Codex CLI (`codex login` with ChatGPT). Both accept text prompts. Codex shows its default until its local model list is available. Plan items that are still open are offered as starting points.
 - **Continue a session.** The **Chat** tab is available for Claude Code, Antigravity CLI and Codex sessions started in Buildlog. Imported T3 and Antigravity desktop conversations remain read-only. Its earlier requests are shown as a chat, and your next message continues it.
 - **While Claude works.** Replies, the files it changed (with their diffs) and the commands it ran appear as they happen. **Stop** ends the request. When Claude asks before a step, a question or a plan, the answer is given in the chat, and the session shows **Needs you** in the sidebar.
+- **Unsent messages.** What you have typed or attached stays with its session, or with its folder for a new one, while you look at something else, until you close the window.
 - **Mode and model.** Ask first, Accept edits, Plan or Auto, and any model Claude Code offers. The last choice is kept for next time. "Allow for this session" lasts only for that session and is never written to your settings.
 - **Open in another app.** If another app is working in a session, Buildlog asks you to wait until it is done there. If the other app is only open, you can choose to continue here.
 - **What it runs.** Your own installed, signed-in Claude Code, with your own settings, tools, hooks and plan limits. Buildlog does not sign in for you or change Claude Code. Sessions are saved where Claude Code always saves them, so they also show up in its own apps, and they are added to the timeline like any other.
@@ -121,7 +122,7 @@ Prompt and build from inside Buildlog, with the timeline next to the chat.
 ## Tokens and limits
 
 - **Context window.** The ring beside the message box shows how full Claude's context window is. Click it for what fills it and your plan limits. It turns orange when it is almost full. What fills it is only known once Claude has replied in a Buildlog chat. For other sessions the total comes from the transcript, so it is a close estimate.
-- **Plan limits.** The rings above **New session** show how much of your Claude (orange), Codex (green) and Antigravity (blue) plans is used. The outer ring and the number under it are the weekly limit. The inner ring and the number inside it are the 5-hour limit. Point at one for reset times, or click it to open Usage. If Antigravity has several groups of models, the fullest one is shown.
+- **Plan limits.** The rings above **New session** show how much of your Claude (orange), Antigravity (green) and ChatGPT (blue) plans is used. They appear once a provider has reported its limits. The outer ring and the number under it are the weekly limit. The inner ring and the number inside it are the 5-hour limit. Point at one for reset times, or click it to open Usage. If Antigravity has several groups of models, the fullest one is shown.
 - **Each request.** The timeline shows the tokens every request used, subagents included.
 - **Usage → T3 Code.** When a compatible local daily summary is available, Buildlog shows its reporting period, snapshot time, daily totals, model breakdown, estimated costs and cache savings. Open Usage in T3 Code to refresh its saved data. Buildlog checks for updates every 15 seconds while Usage is open. Estimates can differ from your bill.
 - **Usage → Sessions.** Filter imported requests by project, provider or date. These totals can differ from T3’s overview because that includes usage outside the imported threads. Codex samples are matched by native thread ID and attributed to the preceding request by timestamp. Native helpers without their own imported thread count toward the parent. Each day has separate bars for Claude, Antigravity and ChatGPT. Sessions appear in order of last activity. Choose **Highest cost** to sort by estimated price.
@@ -235,6 +236,7 @@ It runs on this computer without AI, so it uses no tokens.
 | Keys | Action |
 | --- | --- |
 | ⌘N | New session |
+| ⌘L | Plans |
 | ⌘K | Search everything, grouped by session |
 | ⌘F | Find words in this session (Return next, Shift+Return previous) |
 | J, K | Next and previous request |

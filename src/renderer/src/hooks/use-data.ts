@@ -13,6 +13,17 @@ export function useTick(ms: number): void {
   }, [ms])
 }
 
+/** Keeps the rows that did not change, so only the others are drawn again. The same list when nothing did. */
+function reuse<T extends { id: string }>(before: T[] | null, next: T[]): T[] {
+  if (!before) return next
+  const known = new Map(before.map((row) => [row.id, row]))
+  const list = next.map((row) => {
+    const old = known.get(row.id)
+    return old && JSON.stringify(old) === JSON.stringify(row) ? old : row
+  })
+  return list.length === before.length && list.every((row, i) => row === before[i]) ? before : list
+}
+
 export function useProjects() {
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -27,7 +38,7 @@ export function useProjects() {
       return api.listProjects().then(
         (next) => {
           if (stopped || asked !== moves.current) return
-          setProjects(next)
+          setProjects((now) => reuse(now, next))
           setError(null)
         },
         (e: Error) => !stopped && setError(e.message),
@@ -35,12 +46,14 @@ export function useProjects() {
     }
     reload.current = () => void load()
     void load()
-    // During an import many sessions change at once. Refresh at most five times a second.
+    // A session being worked on changes several times a second. The first change shows at once, the rest once a second.
+    let read = 0
     const off = api.onChanged(() => {
       timer ??= setTimeout(() => {
         timer = null
+        read = Date.now()
         void load()
-      }, 200)
+      }, Math.max(100, read + 1_000 - Date.now()))
     })
     const slow = whileVisible(() => void load(), 20_000)
     return () => {
@@ -52,7 +65,8 @@ export function useProjects() {
   }, [])
   /** Shows the new order at once, then saves it. `project` is null for the list of projects itself. */
   const arrange = useCallback(async (project: string | null, ids: string[]) => {
-    const sort = <T extends { id: string }>(list: T[]) => (ids.length ? [...list].sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)) : list)
+    const place = new Map(ids.map((id, i) => [id, i]))
+    const sort = <T extends { id: string }>(list: T[]) => (ids.length ? [...list].sort((a, b) => (place.get(a.id) ?? -1) - (place.get(b.id) ?? -1)) : list)
     moves.current++
     setProjects((list) => list && (project === null ? sort(list) : list.map((p) => (p.id === project ? { ...p, sessions: sort(p.sessions) } : p))))
     try {
@@ -115,25 +129,45 @@ export function useEntries(sessionId: string) {
     let stopped = false
     const load = () =>
       api.listEntries(sessionId).then(
-        (entries) => !stopped && setState({ id: sessionId, entries, error: null }),
+        (entries) => !stopped && setState((s) => {
+          const next = reuse(s.id === sessionId ? s.entries : null, entries)
+          return s.id === sessionId && s.entries === next && !s.error ? s : { id: sessionId, entries: next, error: null }
+        }),
         (e: Error) => !stopped && setState((s) => ({ id: sessionId, entries: s.id === sessionId ? s.entries : null, error: e.message })),
       )
     void load()
+    let timer: ReturnType<typeof setTimeout> | null = null
     const off = api.onChanged((ids) => {
-      if (ids.includes(sessionId)) void load()
+      if (!ids.includes(sessionId)) return
+      timer ??= setTimeout(() => {
+        timer = null
+        void load()
+      }, 250)
     })
     const slow = whileVisible(() => void load(), 20_000)
     return () => {
       stopped = true
       off()
       slow()
+      if (timer) clearTimeout(timer)
     }
   }, [sessionId])
   return state.id === sessionId ? state : { id: sessionId, entries: null, error: null }
 }
 
+/** Says whether a change is about this project. Its newest session may not be in the list yet, and then the list changes next. */
+function useOwnChanges(project: ProjectSummary): (ids: string[]) => boolean {
+  const own = useRef(new Set<string>())
+  own.current = new Set(project.sessions.map((s) => s.id))
+  return useCallback((ids) => !ids.length || ids.some((id) => own.current.has(id)), [])
+}
+
+const MOST_COMMITS = 600
 /** Keyed by project on the page, so it never has to switch from one to another. */
-export function useWhatsNew(projectId: string) {
+export function useWhatsNew(project: ProjectSummary) {
+  const projectId = project.id
+  const mine = useOwnChanges(project)
+  const sessions = project.sessions.length
   const [limit, setLimit] = useState(120)
   const [state, setState] = useState<{ id: string; data: ProjectNews | null; error: string | null }>({ id: projectId, data: null, error: null })
   const [syncing, setSyncing] = useState(false)
@@ -151,7 +185,8 @@ export function useWhatsNew(projectId: string) {
         (e: Error) => !stopped && setState((s) => ({ id: projectId, data: s.id === projectId ? s.data : null, error: e.message })),
       )
     void load()
-    const off = api.onChanged(() => {
+    const off = api.onChanged((ids) => {
+      if (!mine(ids)) return
       timer ??= setTimeout(() => {
         timer = null
         void load()
@@ -164,7 +199,7 @@ export function useWhatsNew(projectId: string) {
       slow()
       if (timer) clearTimeout(timer)
     }
-  }, [projectId, limit])
+  }, [projectId, limit, sessions, mine])
 
   const sync = async () => {
     setSyncing(true)
@@ -179,10 +214,13 @@ export function useWhatsNew(projectId: string) {
   }
 
   const active = state.id === projectId ? state : { data: null, error: null }
-  return { news: active.data, error: active.error, syncing, sync, loadMore: () => setLimit((n) => Math.min(600, n + 120)) }
+  return { news: active.data, error: active.error, syncing, sync, atMost: limit >= MOST_COMMITS ? MOST_COMMITS : null, loadMore: () => setLimit((n) => Math.min(MOST_COMMITS, n + 120)) }
 }
 
-export function useProjectData<T>(projectId: string, fetchData: (id: string) => Promise<T>) {
+export function useProjectData<T>(project: ProjectSummary, fetchData: (id: string) => Promise<T>) {
+  const projectId = project.id
+  const mine = useOwnChanges(project)
+  const sessions = project.sessions.length
   const [state, setState] = useState<{ data: T | null; error: string | null }>({ data: null, error: null })
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null
@@ -194,7 +232,8 @@ export function useProjectData<T>(projectId: string, fetchData: (id: string) => 
       )
     void load()
     // A live session changes many times a minute. Once a second is plenty here.
-    const off = api.onChanged(() => {
+    const off = api.onChanged((ids) => {
+      if (!mine(ids)) return
       timer ??= setTimeout(() => {
         timer = null
         void load()
@@ -207,7 +246,7 @@ export function useProjectData<T>(projectId: string, fetchData: (id: string) => 
       slow()
       if (timer) clearTimeout(timer)
     }
-  }, [projectId, fetchData])
+  }, [projectId, fetchData, sessions, mine])
   return state
 }
 
@@ -231,16 +270,21 @@ export function useSyncStatus(): SyncStatus | null {
   const [status, setStatus] = useState<SyncStatus | null>(null)
   useEffect(() => {
     void api.getSyncStatus().then((s) => setStatus((current) => current ?? s))
-    return api.onSyncStatus(setStatus)
+    // Every check reports back, mostly with nothing new. When it was is only shown while polling.
+    const same = (a: SyncStatus, b: SyncStatus) => a.mode === 'watching' && JSON.stringify({ ...a, lastScanAt: 0 }) === JSON.stringify({ ...b, lastScanAt: 0 })
+    return api.onSyncStatus((next) => setStatus((now) => (now && same(now, next) ? now : next)))
   }, [])
   return status
 }
 
 export function useSettings() {
   const [settings, setSettings] = useState<Settings | null>(null)
-  useEffect(() => {
-    void api.getSettings().then(setSettings)
+  const [error, setError] = useState<string | null>(null)
+  const load = useCallback(() => {
+    setError(null)
+    api.getSettings().then(setSettings, (e: Error) => setError(e.message))
   }, [])
+  useEffect(load, [load])
   const update = useCallback(async (patch: Partial<Settings>) => setSettings(await api.updateSettings(patch)), [])
   const addRoot = useCallback(async () => {
     const next = await api.addRoot()
@@ -248,7 +292,7 @@ export function useSettings() {
   }, [])
   /** Settings saved elsewhere, such as the chat's mode and model. */
   const remember = useCallback((patch: Partial<Settings>) => setSettings((s) => s && { ...s, ...patch }), [])
-  return { settings, update, addRoot, remember }
+  return { settings, error, retry: load, update, addRoot, remember }
 }
 
 export function useTheme(theme: Settings['theme'] | undefined): void {

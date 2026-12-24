@@ -366,7 +366,10 @@ function combineGitAndPrs(
   }
 }
 
-async function readGitCommits(cwd: string, limit: number, runners?: NewsRunners): Promise<{ isGit: boolean; head: string; commits: GitCommitNews[]; hasMore: boolean }> {
+interface GitRead { isGit: boolean; head: string; commits: GitCommitNews[]; hasMore: boolean }
+
+/** The commits behind a HEAD never change, so the log is only read again once it moves. */
+async function readGitCommits(project: string, cwd: string, limit: number, runners?: NewsRunners): Promise<GitRead> {
   const exec = runners?.exec ?? runCommand
   let head = ''
   try {
@@ -379,12 +382,21 @@ async function readGitCommits(cwd: string, limit: number, runners?: NewsRunners)
       return { isGit: false, head: '', commits: [], hasMore: false }
     }
   }
+  const key = JSON.stringify([cwd, head, limit])
+  const known = runners?.exec ? undefined : commitCache.get(project)
+  if (known?.key === key) {
+    remember(commitCache, project, known)
+    return known.read
+  }
   try {
-    const out = await exec('git', ['log', '-n', String(limit + 1), '--no-merges', '--date=unix', `--format=${LOG_FORMAT}`, '--numstat'], cwd, 8_000)
+    const out = await exec('git', ['log', head, '-n', String(limit + 1), '--no-merges', '--date=unix', `--format=${LOG_FORMAT}`, '--numstat'], cwd, 8_000)
     const parsed = parseGitLog(out)
-    return { isGit: true, head, commits: parsed.slice(0, limit), hasMore: parsed.length > limit }
-  } catch {
-    return { isGit: true, head, commits: [], hasMore: false }
+    const read = { isGit: true, head, commits: parsed.slice(0, limit), hasMore: parsed.length > limit }
+    if (!runners?.exec) remember(commitCache, project, { key, read })
+    return read
+  } catch (error) {
+    // Not the same as a repository without commits, so it is never shown or kept as one.
+    throw new Error(`The Git history could not be read. ${error instanceof Error ? error.message.split('\n')[0] : ''}`.trim())
   }
 }
 
@@ -397,7 +409,19 @@ function formatGhError(error: unknown): string {
   return msg.split('\n')[0] || 'Could not sync pull requests from GitHub.'
 }
 
+/** Projects whose history is kept in memory. The one used longest ago makes room for the next. */
+const KEEP = 8
+const commitCache = new Map<string, { key: string; read: GitRead }>()
 const newsCache = new Map<string, { key: string; value: ProjectNews }>()
+function remember<T>(cache: Map<string, T>, project: string, value: T): void {
+  cache.delete(project)
+  cache.set(project, value)
+  if (cache.size > KEEP) cache.delete(cache.keys().next().value!)
+}
+export function forgetNews(project: string): void {
+  commitCache.delete(project)
+  newsCache.delete(project)
+}
 
 /** Local commits + cached GitHub PRs (or session summary fallback for non-git folders). */
 export async function projectNews(store: Store, project: ProjectSummary, runners?: NewsRunners, requestedLimit = DEFAULT_LIMIT): Promise<ProjectNews> {
@@ -405,7 +429,7 @@ export async function projectNews(store: Store, project: ProjectSummary, runners
   if (!project.path || !existsSync(project.path)) {
     return { mode: 'sessions', isGitRepo: false, prs: [], commits: [], changes: whatsNew(store, project), hasMore: false, fetchedAt: null, prError: null }
   }
-  const { isGit, head, commits, hasMore } = await readGitCommits(project.path, limit, runners)
+  const { isGit, head, commits, hasMore } = await readGitCommits(project.id, project.path, limit, runners)
   if (!isGit) {
     return { mode: 'sessions', isGitRepo: false, prs: [], commits: [], changes: whatsNew(store, project), hasMore: false, fetchedAt: null, prError: null }
   }
@@ -413,11 +437,14 @@ export async function projectNews(store: Store, project: ProjectSummary, runners
   const cacheKey = JSON.stringify([project.id, project.path, head, limit, project.updatedAt, project.sessions.length, cached?.fetchedAt ?? null, cached?.error ?? null, cached?.prs.length ?? 0])
   if (!runners?.exec) {
     const hit = newsCache.get(project.id)
-    if (hit?.key === cacheKey) return hit.value
+    if (hit?.key === cacheKey) {
+      remember(newsCache, project.id, hit)
+      return hit.value
+    }
   }
   const index = buildSessionIndex(store, project)
   const value = combineGitAndPrs(commits, hasMore, cached?.prs ?? [], index, cached?.fetchedAt ?? null, cached?.error ?? null)
-  if (!runners?.exec) newsCache.set(project.id, { key: cacheKey, value })
+  if (!runners?.exec) remember(newsCache, project.id, { key: cacheKey, value })
   return value
 }
 
@@ -428,7 +455,7 @@ export async function syncProjectNews(store: Store, project: ProjectSummary, run
   if (!project.path || !existsSync(project.path)) {
     return { mode: 'sessions', isGitRepo: false, prs: [], commits: [], changes: whatsNew(store, project), hasMore: false, fetchedAt: null, prError: null }
   }
-  const { isGit, head, commits, hasMore } = await readGitCommits(project.path, limit, runners)
+  const { isGit, head, commits, hasMore } = await readGitCommits(project.id, project.path, limit, runners)
   if (!isGit) {
     return { mode: 'sessions', isGitRepo: false, prs: [], commits: [], changes: whatsNew(store, project), hasMore: false, fetchedAt: null, prError: null }
   }
@@ -450,7 +477,7 @@ export async function syncProjectNews(store: Store, project: ProjectSummary, run
   const value = combineGitAndPrs(commits, hasMore, prs, index, fetchedAt, prError)
   if (!runners?.exec) {
     const cacheKey = JSON.stringify([project.id, project.path, head, limit, project.updatedAt, project.sessions.length, fetchedAt, prError, prs.length])
-    newsCache.set(project.id, { key: cacheKey, value })
+    remember(newsCache, project.id, { key: cacheKey, value })
   }
   return value
 }

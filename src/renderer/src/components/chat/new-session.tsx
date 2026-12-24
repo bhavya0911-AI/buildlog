@@ -9,6 +9,7 @@ import { errorText } from '@/hooks/use-ai-job'
 import { planPicks } from '@shared/plan'
 import { AppLogo } from '@/components/app-logo'
 import { useProvider } from '@/hooks/use-provider'
+import { addToDraft, draftFolder, moveDraft, newDraft, setDraft } from '@/lib/drafts'
 import { setPref } from '@/lib/prefs'
 import { AGENT_NAMES, type AgentId } from '@shared/chat'
 import type { ChatImage, ChatModel, ChatOptions } from '@shared/chat'
@@ -41,8 +42,8 @@ export function NewSession({ projects, projectId, initialFolder, initialDraft, c
   const isClaude = agent === 'claude'
   const name = AGENT_NAMES[agent]
   const selected = isClaude ? options : provider.options
-  const [draft, setDraft] = useState(initialDraft ?? '')
-  const [folder, setFolder] = useState(() => initialFolder ?? real.find((p) => p.id === projectId)?.path ?? (projectId ? null : real[0]?.path ?? null))
+  const [folder, setFolder] = useState(() => initialFolder ?? real.find((p) => p.id === projectId)?.path ?? (projectId ? null : draftFolder() ?? real[0]?.path ?? null))
+  const draftKey = newDraft(folder)
   const [plan, setPlan] = useState<string[]>([])
   const project = real.find((p) => p.path === folder)
 
@@ -51,8 +52,9 @@ export function NewSession({ projects, projectId, initialFolder, initialDraft, c
   }, [initialFolder])
 
   useEffect(() => {
-    if (initialDraft !== undefined) setDraft(initialDraft)
-  }, [initialDraft])
+    if (initialDraft) addToDraft(newDraft(initialFolder ?? folder), initialDraft)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only for the folder it came with
+  }, [initialDraft, initialFolder])
 
   useEffect(() => {
     let stopped = false
@@ -69,9 +71,13 @@ export function NewSession({ projects, projectId, initialFolder, initialDraft, c
     }
   }, [project?.id])
 
+  const moveTo = (path: string) => {
+    moveDraft(draftKey, newDraft(path))
+    setFolder(path)
+  }
   const choose = async () => {
     const path = await api.chooseFolder()
-    if (path) setFolder(path)
+    if (path) moveTo(path)
   }
   const start = async (text: string, images: ChatImage[]) => {
     if (!folder) return void choose()
@@ -80,6 +86,7 @@ export function NewSession({ projects, projectId, initialFolder, initialDraft, c
     try {
       const id = await api.startChat(folder, text, images, selected, agent)
       if (!isClaude) setPref('opts-' + id, JSON.stringify(selected))
+      setDraft(draftKey, null)
       onStarted(id)
     } catch (e) {
       setStarting(false)
@@ -100,7 +107,7 @@ export function NewSession({ projects, projectId, initialFolder, initialDraft, c
                 {real.length > 0 && (
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>Your projects</DropdownMenuLabel>
-                    {real.map((p) => <DropdownMenuItem key={p.id} onClick={() => setFolder(p.path)}><FolderIcon /><span className="flex min-w-0 flex-col"><span className="truncate">{p.name}</span><span className="truncate text-xs text-muted-foreground">{p.path}</span></span></DropdownMenuItem>)}
+                    {real.map((p) => <DropdownMenuItem key={p.id} onClick={() => moveTo(p.path)}><FolderIcon /><span className="flex min-w-0 flex-col"><span className="truncate">{p.name}</span><span className="truncate text-xs text-muted-foreground">{p.path}</span></span></DropdownMenuItem>)}
                   </DropdownMenuGroup>
                 )}
                 {real.length > 0 && <DropdownMenuSeparator />}
@@ -131,14 +138,14 @@ export function NewSession({ projects, projectId, initialFolder, initialDraft, c
               <Button variant="outline" size="sm" onClick={onCheckClaude}>Check again</Button>
             </div>
           ) : (
-            <Composer key={agent} agent={agent} claude={isClaude} rows={3} options={selected} models={isClaude ? models : provider.models} onOptions={(next) => { if (!isClaude) return provider.selectOptions(next); onOptions(next); void api.setChatOptions(null, next) }} running={false} draft={draft} onDraft={setDraft} onStop={() => {}} onSend={(text, images) => void start(text, images)}
+            <Composer key={agent} agent={agent} claude={isClaude} rows={3} options={selected} models={isClaude ? models : provider.models} onOptions={(next) => { if (!isClaude) return provider.selectOptions(next); onOptions(next); void api.setChatOptions(null, next) }} running={false} draftKey={draftKey} onStop={() => {}} onSend={(text, images) => void start(text, images)}
               placeholder="Describe what you want to build or fix" note={folder ? <>{name} can change files in {folder}. {agent === 'chatgpt' ? 'Uses your Codex login.' : 'Uses your ' + name + ' account.'}</> : 'Choose a project folder.'} />
           )}
           {plan.length > 0 && (
             <section className="mt-8">
               <h3 className="mb-1 text-sm font-medium text-muted-foreground">Still open in your plan</h3>
               <ul className="-mx-2.5 flex flex-col items-start">
-                {plan.map((item, i) => <li key={`${i}:${item}`} className="max-w-full"><Button variant="ghost" size="sm" className="h-auto max-w-full py-1.5 text-left text-sm font-normal whitespace-normal" onClick={() => setDraft(item)}><CircleDashedIcon className="text-subtle" />{item}</Button></li>)}
+                {plan.map((item, i) => <li key={`${i}:${item}`} className="max-w-full"><Button variant="ghost" size="sm" className="h-auto max-w-full py-1.5 text-left text-sm font-normal whitespace-normal" onClick={() => addToDraft(draftKey, item)}><CircleDashedIcon className="text-subtle" />{item}</Button></li>)}
               </ul>
             </section>
           )}
