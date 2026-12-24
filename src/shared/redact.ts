@@ -36,7 +36,7 @@ function looksLikeSecret(value: string, quoted: boolean): boolean {
   return (hasDigit && hasLetter) || (quoted && value.length >= 12 && !/^[a-z]+(?:[-_ ][a-z]+)*$/i.test(value))
 }
 
-export interface Redaction {
+interface Redaction {
   text: string
   count: number
 }
@@ -49,9 +49,10 @@ export function redactWithCount(input: string): Redaction {
     text = text.replace(pattern, () => (count++, `[redacted: ${label}]`))
   }
   text = text.replace(BEARER, (_m, scheme: string) => (count++, `${scheme} [redacted: token]`))
-  text = text.replace(URL_PASSWORD, (_m, head: string) => (count++, `${head}:[redacted]@`))
+  if (text.includes('://')) text = text.replace(URL_PASSWORD, (_m, head: string) => (count++, `${head}:[redacted]@`))
   text = text.replace(QUERY_SECRET, (_m, head: string) => (count++, `${head}[redacted]`))
-  text = text.replace(ASSIGNMENT, (match, head: string, quote: string, value: string) => {
+  // Slow to look for, and every such name holds one of these.
+  if (/key|secret|token|passw/i.test(text)) text = text.replace(ASSIGNMENT, (match, head: string, quote: string, value: string) => {
     if (!looksLikeSecret(value, quote !== '')) return match
     count++
     return `${head}${quote}[redacted]${quote}`

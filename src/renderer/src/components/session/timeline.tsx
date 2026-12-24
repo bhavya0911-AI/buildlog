@@ -1,10 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowDownToLineIcon, ArrowUpToLineIcon, CalendarIcon, ChevronDownIcon, ChevronUpIcon, ListFilterIcon, SearchIcon, XIcon } from 'lucide-react'
+import { ArrowDownToLineIcon, ArrowUpToLineIcon, CalendarIcon, ChevronDownIcon, ChevronUpIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { InputGroupButton } from '@/components/ui/input-group'
+import { KindChips, NoMatches, SearchField, Showing } from '@/components/pieces'
 import { Hint } from '@/components/hint'
 import { Entry, type EntrySource } from '@/components/session/entry'
 import { ROW_OFFSET, SessionStrip } from '@/components/session/strip'
@@ -12,7 +11,7 @@ import { Kept } from '@/hooks/use-kept'
 import { useOwnPlace, usePlaced, usePlacedRef, type Place } from '@/hooks/use-place'
 import { useRows } from '@/hooks/use-rows'
 import { LABEL_META } from '@/lib/change-types'
-import { count, dayKey, dayLabel, whole } from '@/lib/format'
+import { count, dayKey, dayLabel } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { searchTerms } from '@shared/search'
 import { projectEntryId, LABELS, type EntrySummary, type Label, type SearchHit } from '@shared/types'
@@ -65,7 +64,6 @@ export function Timeline({ scopeId, sources, entries, jump, onRequest, summary, 
   const finding = terms.join('').length >= 2
   // Searching again when entries change keeps results right while a session is live.
   const project = !!sources
-  const searchLabel = project ? 'Find in this project' : 'Find in this session'
   const revision = project ? entries : entries.length ? `${entries.length}:${entries.at(-1)!.endTs}` : ''
   useEffect(() => {
     if (!finding) {
@@ -310,57 +308,20 @@ export function Timeline({ scopeId, sources, entries, jump, onRequest, summary, 
           {summary}
           {entries.length > 2 && <SessionStrip entries={entries} matching={matching} activeId={activeId} scroller={scroller} follower={follow} onJump={jumpTo} onScrub={scrubTo} />}
           <div className="flex items-center gap-2">
-            <InputGroup className={cn('h-7 shrink-0', finding ? 'w-72' : 'w-44 xl:w-52')}>
-              <InputGroupAddon><SearchIcon /></InputGroupAddon>
-              <InputGroupInput
-                ref={search}
-                value={query}
-                aria-label={searchLabel}
-                placeholder={searchLabel}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    step(e.shiftKey ? -1 : 1)
-                  } else if (e.key === 'Escape') {
-                    setQuery('')
-                    e.currentTarget.blur()
-                  }
-                }}
-              />
-              {query && (
-                <InputGroupAddon align="inline-end" className="gap-0.5">
-                  {settled && (
-                    <span aria-live="polite" className={cn('mr-1 text-xs whitespace-nowrap tabular-nums', hits.length ? 'text-muted-foreground' : 'text-tone-fix')}>
-                      {!hits.length ? 'No matches' : at >= 0 ? `${at + 1} of ${hits.length}` : count(hits.length, 'match', 'matches')}
-                    </span>
-                  )}
-                  {settled && hits.length > 0 && (
-                    <>
-                      <Hint label="Previous match" keys="Shift Return"><InputGroupButton size="icon-xs" aria-label="Previous match" onClick={() => step(-1)}><ChevronUpIcon /></InputGroupButton></Hint>
-                      <Hint label="Next match" keys="Return"><InputGroupButton size="icon-xs" aria-label="Next match" onClick={() => step(1)}><ChevronDownIcon /></InputGroupButton></Hint>
-                    </>
-                  )}
-                  <InputGroupButton size="icon-xs" aria-label="Clear search" onClick={() => setQuery('')}><XIcon /></InputGroupButton>
-                </InputGroupAddon>
+            <SearchField className={cn('shrink-0', finding ? 'w-72' : 'w-44 xl:w-52')} value={query} onChange={setQuery} label={project ? 'Find in this project' : 'Find in this session'} inputRef={search} leave onEnter={(back) => step(back ? -1 : 1)}>
+              {settled && (
+                <span aria-live="polite" className={cn('mr-1 text-xs whitespace-nowrap tabular-nums', hits.length ? 'text-muted-foreground' : 'text-tone-fix')}>
+                  {!hits.length ? 'No matches' : at >= 0 ? `${at + 1} of ${hits.length}` : count(hits.length, 'match', 'matches')}
+                </span>
               )}
-            </InputGroup>
-            <div className="no-scrollbar min-w-0 flex-1 scroll-fade-e scroll-fade-e-8 overflow-x-auto">
-              <ToggleGroup multiple size="sm" spacing={1} value={labels} onValueChange={(value) => setLabels(value as Label[])} aria-label="Filter by label">
-                {LABELS.filter((l) => counts.has(l)).map((label) => {
-                  const { icon: Icon, name, help, text } = LABEL_META[label]
-                  return (
-                    <Hint key={label} label={help}>
-                      <ToggleGroupItem value={label} className="gap-1.5 px-2 text-xs font-normal text-muted-foreground aria-pressed:font-medium aria-pressed:text-foreground">
-                        <Icon data-icon="inline-start" className={labels.includes(label) ? text : undefined} />
-                        {name}
-                        <span className="text-subtle tabular-nums">{counts.get(label)}</span>
-                      </ToggleGroupItem>
-                    </Hint>
-                  )
-                })}
-              </ToggleGroup>
-            </div>
+              {settled && hits.length > 0 && (
+                <>
+                  <Hint label="Previous match" keys="Shift Return"><InputGroupButton size="icon-xs" aria-label="Previous match" onClick={() => step(-1)}><ChevronUpIcon /></InputGroupButton></Hint>
+                  <Hint label="Next match" keys="Return"><InputGroupButton size="icon-xs" aria-label="Next match" onClick={() => step(1)}><ChevronDownIcon /></InputGroupButton></Hint>
+                </>
+              )}
+            </SearchField>
+            <KindChips label="Filter by label" kinds={LABELS} meta={LABEL_META} counts={counts} value={labels} onChange={setLabels} hint={(chip, help, key) => <Hint key={key} label={help}>{chip}</Hint>} />
             <div className="ml-auto flex shrink-0 items-center">
               {activeDays.size > 1 && (
                 <Popover open={calendar} onOpenChange={setCalendar}>
@@ -392,22 +353,8 @@ export function Timeline({ scopeId, sources, entries, jump, onRequest, summary, 
       <div className="relative min-h-0 flex-1">
         <div ref={scroller} onScroll={onScroll} className="scroll-area h-full [overflow-anchor:none]">
           <div className="w-full max-w-5xl has-[>[data-slot=empty]]:max-w-none px-5 pb-24 md:px-8">
-            {filtering && shown.length > 0 && (
-              <p className="flex items-center gap-2 pt-3 text-sm text-muted-foreground">
-                Showing {whole(shown.length)} of {count(entries.filter((e) => e.counted).length, 'request')}
-                <Button variant="link" size="xs" className="px-0 text-link" onClick={clear}>Clear filters</Button>
-              </p>
-            )}
-            {shown.length === 0 && (
-              <Empty className="min-h-80">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon"><ListFilterIcon /></EmptyMedia>
-                  <EmptyTitle>No matching requests</EmptyTitle>
-                  <EmptyDescription>No request has these types of change.</EmptyDescription>
-                </EmptyHeader>
-                <EmptyContent><Button variant="outline" size="sm" onClick={clear}>Clear filters</Button></EmptyContent>
-              </Empty>
-            )}
+            {filtering && shown.length > 0 && <Showing shown={shown.length} all={entries.filter((e) => e.counted).length} one="request" onClear={clear} />}
+            {shown.length === 0 && <NoMatches title="No matching requests" text="No request has these types of change." onClear={clear} />}
             <Kept value={place.kept}>
               <div ref={list}>
                 {pieces.map((piece) => {

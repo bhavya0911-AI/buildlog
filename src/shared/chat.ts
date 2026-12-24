@@ -123,7 +123,6 @@ export interface ChatSnapshot {
   sessionId: string
   projectId: string
   agent: AgentId
-  forkOf: string | null
   options: ChatOptions
   /** Null until Claude has replied. */
   context: ContextUse | null

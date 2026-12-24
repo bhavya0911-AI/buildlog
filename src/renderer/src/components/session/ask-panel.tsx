@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUpIcon, CoinsIcon, SquareIcon, TriangleAlertIcon } from 'lucide-react'
-import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { ArrowUpIcon, CoinsIcon, SquareIcon } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Button } from '@/components/ui/button'
@@ -8,6 +7,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } fro
 import { Message, MessageContent } from '@/components/ui/message'
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from '@/components/ui/message-scroller'
 import { Spinner } from '@/components/ui/spinner'
+import { Trouble } from '@/components/pieces'
 import { Markdown } from '@/components/markdown'
 import { ClaudeNotice } from '@/components/session/claude-notice'
 import type { useAiJob } from '@/hooks/use-ai-job'
@@ -69,12 +69,7 @@ export function AskPanel({ session, claude, job, onCheckClaude, onRequest }: Ask
                 )}
                 {state.phase === 'error' && (
                   <Exchange id="error" question={state.input}>
-                    <Alert variant="destructive">
-                      <TriangleAlertIcon />
-                      <AlertTitle>Claude could not answer</AlertTitle>
-                      <AlertDescription>{state.message}</AlertDescription>
-                      <AlertAction><Button variant="outline" size="xs" onClick={() => ask(state.input)}>Try again</Button></AlertAction>
-                    </Alert>
+                    <Trouble title="Claude could not answer" text={state.message} action="Try again" onAction={() => ask(state.input)} />
                   </Exchange>
                 )}
               </MessageScrollerContent>
@@ -129,7 +124,7 @@ function Exchange({ id, question, children }: { id: string; question: string; ch
   return (
     <>
       <MessageScrollerItem messageId={`${id}:q`} scrollAnchor>
-        <Message align="end"><MessageContent><Bubble variant="muted" align="end"><BubbleContent className="whitespace-pre-wrap">{question}</BubbleContent></Bubble></MessageContent></Message>
+        <Message data-align="end"><MessageContent><Bubble><BubbleContent className="whitespace-pre-wrap">{question}</BubbleContent></Bubble></MessageContent></Message>
       </MessageScrollerItem>
       <MessageScrollerItem messageId={`${id}:a`}>
         <Message><MessageContent>{children}</MessageContent></Message>

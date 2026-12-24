@@ -1,10 +1,11 @@
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { codexSamples, type Sample } from '../t3-usage'
+import { keep, stamp } from '../keep'
+import { codexSamples, t3Antigravity, type Sample } from '../t3-usage'
 import { addTokens, NO_TOKENS } from '@shared/usage'
-import { emptyState, type RawEntry } from '../transcript/parser'
-import { findConversations, type Conversation } from './antigravity'
+import { emptyState, newEntry, type RawEntry } from '../transcript/parser'
+import type { Conversation } from './antigravity'
 import type { Root } from './discover'
 
 export function t3Root(home: string): Root {
@@ -29,9 +30,20 @@ export interface T3Conversation extends Conversation {
   transcript: boolean
 }
 
-// T3's live database uses WAL. Open read-only without immutable so recent turns are visible.
+const keepThreads = keep<T3Conversation[]>()
+
+/** Reading its database takes a while on a long history, so that is only done when it, or what belongs to it, has changed. */
 export function findT3(root: Root): T3Conversation[] {
   if (!root.exists) return []
+  const dir = dirname(root.path)
+  // Only native logs belonging to a surviving T3 thread are used. Deleted logs can remain on disk.
+  const logs = t3Antigravity(dir)
+  const from = ['statev2.sqlite', 'statev2.sqlite-wal', 'usage-scan-cache-v21.json', 'usage-scan-cache-v21.json.changes'].map((name) => stamp(join(dir, name)))
+  return keepThreads([dir, from, logs], () => readThreads(root, new Map(logs.map((file) => [file.id, file]))))
+}
+
+// T3's live database uses WAL. Open read-only without immutable so recent turns are visible.
+function readThreads(root: Root, logs: Map<string, Conversation>): T3Conversation[] {
   const db = new DatabaseSync(root.path, { readOnly: true })
   let rows: Thread[]
   let helpers: { thread: string; native: string }[] = []
@@ -65,12 +77,6 @@ export function findT3(root: Root): T3Conversation[] {
     db.close()
   }
 
-  // Only use native logs belonging to a surviving T3 thread. Deleted logs can remain on disk.
-  const providers = join(dirname(root.path), 'providers', 'antigravity')
-  const roots = existsSync(providers) ? readdirSync(providers, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => ({ path: join(providers, entry.name, 'antigravity-acp'), exists: true, source: root.source })) : []
-  const logs = new Map(findConversations(roots).map((file) => [file.id, file]))
   const usage = codexSamples(dirname(root.path))
   const owned = new Set(rows.map((row) => row.native))
   const extra = new Map<string, Sample[]>()
@@ -128,12 +134,10 @@ export function readT3(file: T3Conversation) {
     meta.updatedAt = Math.max(meta.updatedAt ?? 0, endTs)
     if (m.role === 'user') {
       run = m.run
-      entries.push({
-        id: m.id, seq: entries.length + 1, kind: 'prompt', ts, endTs, prompt: m.text ?? '', images: m.images,
-        queued: false, rewound: false, interrupted: m.status === 'interrupted',
-        failure: m.status === 'failed' ? 'T3 Code reported a failed turn.' : null, finished: m.status === 'completed',
-        replies: 0, cwd: file.t3.folder, texts: [], recap: null, files: [], activities: [], decisions: [], tokens: NO_TOKENS, agents: {},
-      })
+      entries.push(newEntry({
+        id: m.id, seq: entries.length + 1, ts, endTs, prompt: m.text ?? '', images: m.images, cwd: file.t3.folder,
+        interrupted: m.status === 'interrupted', failure: m.status === 'failed' ? 'T3 Code reported a failed turn.' : null, finished: m.status === 'completed',
+      }))
     } else {
       const entry = entries.at(-1)
       if (!entry || run !== m.run || !m.text?.trim()) continue

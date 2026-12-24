@@ -1,21 +1,20 @@
 import { lazy, Suspense, useCallback, useMemo, useState } from 'react'
 import { BracesIcon, CalendarIcon, ClockIcon, DownloadIcon, FileTextIcon, FolderOpenIcon, GitForkIcon, MessageSquareIcon, MoreHorizontalIcon, PanelRightIcon, RefreshCwIcon } from 'lucide-react'
 import { AppLogo } from '@/components/app-logo'
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { toast } from '@/components/ui/toast'
 import { Hint } from '@/components/hint'
-import { Message } from '@/components/home'
+import { Confirm, Message } from '@/components/pieces'
 import { ChatPanel } from '@/components/chat/chat-panel'
 import { Timeline, type JumpTarget } from '@/components/session/timeline'
 import { Summary } from '@/components/session/summary'
 import { SyncBadge } from '@/components/sync-badge'
 import { Fact, Facts, TitleBar, TitleBarRow } from '@/components/title-bar'
+import { attempt, done, failed } from '@/lib/notify'
 import { newPlace } from '@/hooks/use-place'
 import { useAiJob } from '@/hooks/use-ai-job'
 import { useEntries } from '@/hooks/use-data'
@@ -90,21 +89,17 @@ export function SessionView({ session, parentTitle, jump, claude, settings, onCh
     setSyncing(true)
     try {
       await window.buildlog.syncNow(session.id)
-      toast.add({ title: 'Session synced', type: 'success' })
+      done('Session synced')
     } catch {
-      toast.add({ title: 'Sync did not finish', description: 'Try again in a moment.', type: 'error' })
+      failed('Sync did not finish', 'Try again in a moment.')
     } finally {
       setSyncing(false)
     }
   }
-  const save = async (format: 'markdown' | 'json') => {
-    try {
-      const path = await window.buildlog.exportSession(session.id, format)
-      if (path) toast.add({ title: 'Session exported', description: path, type: 'success' })
-    } catch (e) {
-      toast.add({ title: 'Export failed', description: e instanceof Error ? e.message : undefined, type: 'error' })
-    }
-  }
+  const save = (format: 'markdown' | 'json') => void attempt('Export failed', async () => {
+    const path = await window.buildlog.exportSession(session.id, format)
+    if (path) done('Session exported', path)
+  })
   const generate = async () => {
     setTab('doc')
     if (docJob.state.phase === 'running' || (claude && claude.state !== 'ready')) return
@@ -137,8 +132,8 @@ export function SessionView({ session, parentTitle, jump, claude, settings, onCh
               <DropdownMenuContent align="end" className="w-56">
                 <DropdownMenuGroup>
                   <DropdownMenuLabel>Export session</DropdownMenuLabel>
-                  <DropdownMenuItem onClick={() => void save('markdown')}><FileTextIcon />Markdown</DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => void save('json')}><BracesIcon />JSON</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => save('markdown')}><FileTextIcon />Markdown</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => save('json')}><BracesIcon />JSON</DropdownMenuItem>
                 </DropdownMenuGroup>
                 <DropdownMenuSeparator />
                 <DropdownMenuGroup>
@@ -186,29 +181,13 @@ export function SessionView({ session, parentTitle, jump, claude, settings, onCh
       {tab === 'plan' && <PlanPanel project={{ id: session.projectId, name: session.projectName }} />}
       </Suspense>
 
-      <AlertDialog open={confirm !== null} onOpenChange={(next) => !next && setConfirm(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Send this session to Claude?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Its history, about {confirm && `${whole(Math.max(1, Math.round(confirm.approxTokens / 1000)))},000`} tokens, goes to Anthropic through your own Claude Code account and counts towards its usage.
-              {confirm && confirm.parts > 1 && ` It is long, so Claude reads it in ${confirm.parts} parts first.`}
-              {confirm && confirm.redactions > 0 ? ` ${count(confirm.redactions, 'secret')} Buildlog found ${confirm.redactions === 1 ? 'has' : 'have'} been removed.` : ' Keys and passwords Buildlog recognises are removed first.'} Claude gets no tools, so it cannot touch your files.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                setConfirm(null)
-                void docJob.start('Reading the session', session.title, (jobId) => window.buildlog.generateDoc(session.id, jobId))
-              }}
-            >
-              Send and generate
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <Confirm open={confirm !== null} title="Send this session to Claude?" action="Send and generate" onClose={() => setConfirm(null)}
+        onConfirm={() => void docJob.start('Reading the session', session.title, (jobId) => window.buildlog.generateDoc(session.id, jobId))}
+        text={<>
+          Its history, about {confirm && `${whole(Math.max(1, Math.round(confirm.approxTokens / 1000)))},000`} tokens, goes to Anthropic through your own Claude Code account and counts towards its usage.
+          {confirm && confirm.parts > 1 && ` It is long, so Claude reads it in ${confirm.parts} parts first.`}
+          {confirm && confirm.redactions > 0 ? ` ${count(confirm.redactions, 'secret')} Buildlog found ${confirm.redactions === 1 ? 'has' : 'have'} been removed.` : ' Keys and passwords Buildlog recognises are removed first.'} Claude gets no tools, so it cannot touch your files.
+        </>} />
     </Tabs>
   )
 }

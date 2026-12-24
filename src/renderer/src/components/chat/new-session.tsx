@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react'
 import { ChevronDownIcon, CircleDashedIcon, FolderIcon, FolderOpenIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { toast } from '@/components/ui/toast'
 import { TitleBar } from '@/components/title-bar'
+import { Notice, ProviderActions } from '@/components/chat/notice'
 import { Composer } from '@/components/chat/composer'
-import { errorText } from '@/hooks/use-ai-job'
+import { attempt } from '@/lib/notify'
 import { planPicks } from '@shared/plan'
 import { AppLogo } from '@/components/app-logo'
 import { useProvider } from '@/hooks/use-provider'
@@ -83,15 +83,13 @@ export function NewSession({ projects, projectId, initialFolder, initialDraft, c
     if (!folder) return void choose()
     if (starting) return
     setStarting(true)
-    try {
+    const ok = await attempt(name + ' did not start', async () => {
       const id = await api.startChat(folder, text, images, selected, agent)
       if (!isClaude) setPref('opts-' + id, JSON.stringify(selected))
       setDraft(draftKey, null)
       onStarted(id)
-    } catch (e) {
-      setStarting(false)
-      toast.add({ title: name + ' did not start', description: errorText(e), type: 'error' })
-    }
+    })
+    if (!ok) setStarting(false)
   }
 
   return (
@@ -123,20 +121,10 @@ export function NewSession({ projects, projectId, initialFolder, initialDraft, c
           ) : provider.error ? (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm">
               <span className="min-w-56 flex-1">{provider.error}</span>
-              <div className="flex items-center gap-2">
-                {provider.signedOut && (
-                  <Button size="sm" disabled={provider.connecting} onClick={() => void provider.connect()}>
-                    {provider.connecting ? 'Signing in…' : `Sign in to ${name}`}
-                  </Button>
-                )}
-                <Button variant="outline" size="sm" disabled={provider.connecting} onClick={provider.retry}>Check again</Button>
-              </div>
+              <ProviderActions name={name} provider={provider} />
             </div>
           ) : isClaude && claude && claude.state !== 'ready' ? (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-3 py-2.5">
-              <div className="min-w-56 flex-1"><p className="text-sm font-medium">Claude Code is not ready</p><p className="text-sm text-muted-foreground">{claude.message}</p></div>
-              <Button variant="outline" size="sm" onClick={onCheckClaude}>Check again</Button>
-            </div>
+            <Notice title="Claude Code is not ready" text={claude.message} action={<Button variant="outline" size="sm" onClick={onCheckClaude}>Check again</Button>} />
           ) : (
             <Composer key={agent} agent={agent} claude={isClaude} rows={3} options={selected} models={isClaude ? models : provider.models} onOptions={(next) => { if (!isClaude) return provider.selectOptions(next); onOptions(next); void api.setChatOptions(null, next) }} running={false} draftKey={draftKey} onStop={() => {}} onSend={(text, images) => void start(text, images)}
               placeholder="Describe what you want to build or fix" note={folder ? <>{name} can change files in {folder}. {agent === 'chatgpt' ? 'Uses your Codex login.' : 'Uses your ' + name + ' account.'}</> : 'Choose a project folder.'} />

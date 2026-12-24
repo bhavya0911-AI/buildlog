@@ -2,7 +2,7 @@ import type { Activity, ActivityKind, Decision, EntryKind, FileChange, Outcome }
 import { priceReply, accumulate } from '../pricing'
 import { NO_TOKENS, readTokens, type TokenUse } from '@shared/usage'
 import { classifyCommand, commandKey, describeResult, hasLastingEffect, inferFileOps, isRoutine, isTemporaryPath } from './commands'
-import { fromContents, fromHunks, fromNewFile, fromReplacement, type Hunk, type PatchInfo } from './patch'
+import { fromContents, fromHunks, fromNewFile, joinPatches, type Hunk, type PatchInfo } from './patch'
 import { extractPrompt } from './text'
 
 /** Raise this when parsing improves: stored sessions are re-read from their transcripts. */
@@ -10,7 +10,7 @@ export const PARSER_VERSION = 10
 
 type Json = Record<string, any>
 
-export interface PendingCall {
+interface PendingCall {
   entryId: string
   name: string
   input: Json
@@ -84,7 +84,7 @@ export interface ParserState {
   replies: { id: string; entryId: string; tokens: TokenUse; writes: number; hour: number; model: string }[]
 }
 
-export interface ParserOptions {
+interface ParserOptions {
   /** Reads one of Claude Code's file-history backups for this session, if it still exists. */
   readBackup?: (name: string) => string | null
   /** Reads a project file as it is now, if it was last saved within the given time range. */
@@ -98,6 +98,12 @@ const MAX_OUTPUT = 4_000
 const MAX_OPEN = 8
 const MAX_REPLIES = 40
 
+/** A request before anything has come of it. */
+export const newEntry = (entry: Pick<RawEntry, 'id' | 'seq' | 'ts' | 'prompt'> & Partial<RawEntry>): RawEntry => ({
+  kind: 'prompt', endTs: entry.ts, images: 0, queued: false, rewound: false, interrupted: false, failure: null, finished: false, replies: 0, cwd: null, texts: [], recap: null,
+  files: [], activities: [], decisions: [], tokens: NO_TOKENS, agents: {}, ...entry,
+})
+
 export function emptyState(): ParserState {
   return {
     version: PARSER_VERSION,
@@ -105,14 +111,7 @@ export function emptyState(): ParserState {
       customTitle: null, generatedTitle: null, firstCwd: null, relocatedCwd: null, gitBranch: null, version: null,
       forkedFrom: null, compactions: 0, skippedLines: 0, startedAt: null, updatedAt: null, context: null,
     },
-    seq: 0,
-    currentId: null,
-    previousId: null,
-    open: {},
-    pending: {},
-    snapshot: null,
-    known: [],
-    replies: [],
+    seq: 0, currentId: null, previousId: null, open: {}, pending: {}, snapshot: null, known: [], replies: [],
   }
 }
 
@@ -122,7 +121,6 @@ export function emptyState(): ParserState {
  */
 export class TranscriptParser {
   readonly dirty = new Set<string>()
-  /** Ids of requests the user later rewound past. */
   /** Where each rewind went back to, and the last request it undid. Later requests were kept. */
   readonly rewinds: { from: string; last: number }[] = []
 
@@ -167,8 +165,6 @@ export class TranscriptParser {
           const cut = this.state.open[record.cutUuid]
           if (cut) for (const entry of Object.values(this.state.open)) if (entry.seq >= cut.seq) this.touch(entry).rewound = true
         }
-        return
-      default:
         return
     }
   }
@@ -221,10 +217,7 @@ export class TranscriptParser {
   private openEntry(id: string, ts: number, fields: Partial<RawEntry> & { prompt: string; kind: EntryKind }): void {
     if (this.state.open[id]) return
     this.state.seq++
-    const entry: RawEntry = {
-      id, seq: this.state.seq, ts, endTs: ts, images: 0, queued: false, rewound: false, interrupted: false, failure: null,
-      finished: false, replies: 0, cwd: null, texts: [], recap: null, files: [], activities: [], decisions: [], tokens: NO_TOKENS, agents: {}, ...fields,
-    }
+    const entry = newEntry({ id, seq: this.state.seq, ts, ...fields })
     this.state.previousId = this.state.currentId
     this.state.currentId = id
     this.state.open[id] = entry
@@ -455,14 +448,12 @@ export class TranscriptParser {
         if (denied) for (const q of asked) if (typeof q?.question === 'string') entry.decisions.push({ question: q.question, answer: feedback(output) ?? 'You closed the question without choosing', ...offered(q.question) })
         break
       }
-      case 'ExitPlanMode':
-        {
-          const plan = typeof call.input.plan === 'string' && call.input.plan.trim() ? { options: [call.input.plan.trim().slice(0, 6_000)] } : {}
-          const said = feedback(output)
-          if (outcome === 'ok') entry.decisions.push({ question: 'Claude proposed a plan', answer: 'You approved it', ...plan })
-          else if (denied) entry.decisions.push({ question: 'Claude proposed a plan', answer: said ? `You asked for changes: ${said}` : 'You asked for changes', ...plan })
-        }
+      case 'ExitPlanMode': {
+        const options = typeof call.input.plan === 'string' && call.input.plan.trim() ? { options: [call.input.plan.trim().slice(0, 6_000)] } : {}
+        const said = denied && feedback(output)
+        if (outcome === 'ok' || denied) entry.decisions.push({ question: 'Claude proposed a plan', answer: denied ? `You asked for changes${said ? `: ${said}` : ''}` : 'You approved it', ...options })
         break
+      }
       case 'Task':
       case 'Agent': {
         const agent = result?.agentId
@@ -492,14 +483,14 @@ export class TranscriptParser {
     for (const path of Array.isArray(diff?.changedFiles) ? diff.changedFiles : []) {
       if (typeof path !== 'string' || verified.has(path) || isTemporaryPath(path)) continue
       verified.add(path)
-      this.addFile(entry, { id: `${id}:${path}`, path, kind: 'modified', via: 'Shell command', evidence: 'verified', ts, agentId: call.agentId, additions: null, deletions: null, patch: null, patchTruncated: false })
+      this.addFile(entry, { id: `${id}:${path}`, path, kind: 'modified', via: 'Shell command', evidence: 'verified', ts, agentId: call.agentId, ...NO_PATCH })
     }
     if (outcome !== 'ok' || verified.size) return
     for (const op of inferFileOps(command, call.cwd)) {
       const path = resolvePath(op.path, call.cwd)
       if (isTemporaryPath(path)) continue
       const known = this.state.known.includes(path)
-      const patch = op.content !== null && op.kind === 'created' && !known ? patchFields(fromNewFile(op.content)) : { additions: null, deletions: null, patch: null, patchTruncated: false }
+      const patch = op.content !== null && op.kind === 'created' && !known ? patchFields(fromNewFile(op.content)) : NO_PATCH
       this.addFile(entry, { id: `${id}:${path}`, path, kind: op.kind === 'created' && known ? 'modified' : op.kind, via: 'Shell command', evidence: 'inferred', ts, agentId: call.agentId, ...patch })
     }
   }
@@ -579,7 +570,7 @@ export class TranscriptParser {
       const old = read(was.backupFileName)
       const fresh = read(now.backupFileName)
       if (old !== null && fresh !== null && old === fresh && kind === 'modified') continue
-      const patch = old !== null && fresh !== null ? patchFields(fromContents(old, fresh)) : { additions: null, deletions: null, patch: null, patchTruncated: false }
+      const patch = old !== null && fresh !== null ? patchFields(fromContents(old, fresh)) : NO_PATCH
       // The snapshot covers the whole request, so it replaces partial evidence for the same file.
       entry.files = entry.files.filter((f) => !known.includes(f))
       this.addFile(entry, { id: `snapshot:${entry.id}:${key}`, path: known[0]?.path ?? path, kind, via: 'File history', evidence: 'snapshot', ts: entry.endTs, agentId: null, ...patch })
@@ -633,6 +624,7 @@ export function trimOutput(text: string): string {
 /** Commands can carry whole files inside them. Keep both ends. */
 export const shorten = (command: string) => (command.length <= 6_000 ? command : `${command.slice(0, 4_000)}\n… ${(command.length - 6_000).toLocaleString('en')} characters left out …\n${command.slice(-2_000)}`)
 
+const NO_PATCH = { additions: null, deletions: null, patch: null, patchTruncated: false }
 const patchFields = (info: PatchInfo) => ({ additions: info.patch === null && info.truncated ? null : info.additions, deletions: info.patch === null && info.truncated ? null : info.deletions, patch: info.patch, patchTruncated: info.truncated })
 
 export function editChange(call: Pick<PendingCall, 'name' | 'input'>, result: Json | undefined) {
@@ -644,21 +636,14 @@ export function editChange(call: Pick<PendingCall, 'name' | 'input'>, result: Js
     // Without a result object we know the file was written, but not whether it existed before.
     return { kind: result?.type === 'create' ? ('created' as const) : ('modified' as const), ...patchFields(fromNewFile(content)) }
   }
-  if (call.name === 'NotebookEdit') return { kind: 'modified' as const, additions: null, deletions: null, patch: null, patchTruncated: false }
+  if (call.name === 'NotebookEdit') return { kind: 'modified' as const, ...NO_PATCH }
   if (Array.isArray(result?.structuredPatch) && result.structuredPatch.length) return { kind: 'modified' as const, ...patchFields(fromHunks(result.structuredPatch)) }
   const edits: Json[] = Array.isArray(call.input.edits) ? call.input.edits : [call.input]
-  const parts = edits.map((e) => fromReplacement(String(e.old_string ?? ''), String(e.new_string ?? '')))
-  const created = call.name === 'Edit' && call.input.old_string === ''
-  return {
-    kind: created ? ('created' as const) : ('modified' as const),
-    additions: parts.reduce((n, p) => n + p.additions, 0),
-    deletions: parts.reduce((n, p) => n + p.deletions, 0),
-    patch: parts.map((p) => p.patch).filter(Boolean).join('\n') || null,
-    patchTruncated: parts.some((p) => p.truncated),
-  }
+  const { truncated: patchTruncated, ...patch } = joinPatches(edits.map((e) => fromContents(String(e.old_string ?? ''), String(e.new_string ?? ''))))
+  return { kind: call.name === 'Edit' && call.input.old_string === '' ? ('created' as const) : ('modified' as const), ...patch, patchTruncated }
 }
 
-export function resolvePath(path: string, cwd: string | null, parent?: string): string {
+function resolvePath(path: string, cwd: string | null, parent?: string): string {
   if (parent) return `${parent.replace(/\/$/, '')}/${path.split('/').at(-1)}`
   if (/^(?:\/|[A-Za-z]:[\\/]|~)/.test(path) || !cwd) return path
   const sep = cwd.includes('\\') && !cwd.includes('/') ? '\\' : '/'

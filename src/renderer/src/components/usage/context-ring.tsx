@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
 import { Separator } from '@/components/ui/separator'
 import { HIGH, Meter, PlanLimitsSection } from '@/components/usage/meter'
+import { useLive } from '@/hooks/use-live'
 import { percent, tokenCount } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { ContextUse } from '@shared/usage'
@@ -54,24 +54,6 @@ export function ContextRing({ context, sessionId, onUsage }: { context: ContextU
 
 /** Counted the same way as the Usage page, so the two always agree. */
 function SessionTokens({ sessionId }: { sessionId: string }) {
-  const [used, setUsed] = useState<number | null>(null)
-  useEffect(() => {
-    let stopped = false
-    const load = () => void window.buildlog.getSessionTokens(sessionId).then((n) => !stopped && setUsed(n), () => {})
-    load()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const off = window.buildlog.onChanged((ids) => {
-      if (!ids.includes(sessionId)) return
-      timer ??= setTimeout(() => {
-        timer = undefined
-        load()
-      }, 2_000)
-    })
-    return () => {
-      stopped = true
-      clearTimeout(timer)
-      off()
-    }
-  }, [sessionId])
-  return <span className="text-muted-foreground tabular-nums">{used !== null && `This session used ${tokenCount(used)} tokens`}</span>
+  const { data: used } = useLive(sessionId, () => window.buildlog.getSessionTokens(sessionId), { mine: (ids) => ids.includes(sessionId), wait: 2_000 })
+  return <span className="text-muted-foreground tabular-nums">{used !== undefined && used !== null && `This session used ${tokenCount(used)} tokens`}</span>
 }

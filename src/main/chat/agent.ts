@@ -15,10 +15,8 @@ export interface AgentStart {
   cwd: string
   /** The session this run writes to. New sessions and copies get theirs from Buildlog. */
   sessionId: string
-  /** Continue this saved session. */
-  resume: string | null
-  /** With resume: continue in a copy, under `sessionId`. */
-  fork: boolean
+  /** It is already saved, so continue it. */
+  resume: boolean
   options: ChatOptions
   /** Extra environment, such as which data folder the session lives in. */
   env?: Record<string, string>

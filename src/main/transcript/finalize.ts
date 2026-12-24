@@ -41,12 +41,11 @@ export function projectPath(meta: SessionMeta, fallback: string): string {
 }
 
 /** One-off folders the Claude app and similar tools create when no project was chosen. */
-
 export function projectKey(path: string): string {
   return /[\\/]scratch-workspaces[\\/]|[\\/]\.t3[\\/]scratch[\\/]/.test(path) ? NO_PROJECT : path
 }
 
-export function relativeTo(path: string, roots: (string | null | undefined)[], home: string): string {
+function relativeTo(path: string, roots: (string | null | undefined)[], home: string): string {
   for (const root of roots) {
     if (!root) continue
     const tree = /^(.*[\\/]\.claude[\\/]worktrees[\\/][^\\/]+)[\\/]/.exec(path)?.[1]
@@ -61,10 +60,7 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
 function activitySummary(files: FileChange[], activities: Activity[]): string {
   const count = (kind: FileChange['kind']) => new Set(files.filter((f) => f.kind === kind).map((f) => f.path)).size
-  const parts: string[] = []
-  if (count('created')) parts.push(`created ${plural(count('created'), 'file')}`)
-  if (count('modified')) parts.push(`changed ${plural(count('modified'), 'file')}`)
-  if (count('deleted')) parts.push(`deleted ${plural(count('deleted'), 'file')}`)
+  const parts = ([['created', 'created'], ['changed', 'modified'], ['deleted', 'deleted']] as const).flatMap(([did, kind]) => (count(kind) ? [`${did} ${plural(count(kind), 'file')}`] : []))
   const commands = activities.filter((a) => !a.routine && a.tool === 'Bash').length
   if (commands) parts.push(`ran ${plural(commands, 'command')}`)
   if (!parts.length && activities.length) parts.push(`took ${plural(activities.length, 'step')} without changing files`)
@@ -85,13 +81,8 @@ export function finalizeEntry(raw: RawEntry, roots: string[], home: string): Fin
     return { ...file, displayPath, patch, note: said ?? derived, noteSource: said ? 'claude' : derived ? 'diff' : null }
   })
 
-  const activities = raw.activities.map((a): Activity => ({
-    ...a,
-    title: redact(a.title),
-    output: a.output === null ? null : redact(a.output),
-    result: a.result === null ? null : redact(a.result),
-    description: a.description === null ? null : redact(a.description),
-  }))
+  const clean = (text: string | null) => (text === null ? null : redact(text))
+  const activities = raw.activities.map((a): Activity => ({ ...a, title: redact(a.title), output: clean(a.output), result: clean(a.result), description: clean(a.description) }))
   linkResolutions(activities)
   for (const activity of activities) {
     if (activity.outcome !== 'error' || activity.resolvedBy || activity.kind !== 'file') continue
@@ -101,19 +92,9 @@ export function finalizeEntry(raw: RawEntry, roots: string[], home: string): Fin
   const points = report && madeChanges(files, activities) ? extractPoints(report) : []
   const recap = raw.recap ? redact(raw.recap) : null
 
-  let summary = ''
-  let summarySource: SummarySource = 'none'
-  if (raw.failure) {
-    summary = clip(redact(raw.failure), 260)
-    summarySource = 'claude'
-  } else if (recap || report) {
-    summary = recap ? clip(stripMarkdown(recap), 320) : leadSentences(report!)
-    summarySource = 'claude'
-  }
-  if (!summary) {
-    summary = activitySummary(files, activities)
-    summarySource = summary ? 'activity' : 'none'
-  }
+  const said = raw.failure ? clip(redact(raw.failure), 260) : recap ? clip(stripMarkdown(recap), 320) : report ? leadSentences(report) : ''
+  const summary = said || activitySummary(files, activities)
+  const summarySource: SummarySource = said ? 'claude' : summary ? 'activity' : 'none'
 
   const prompt = redact(raw.prompt)
   return {

@@ -1,15 +1,14 @@
-import { useEffect, useState } from 'react'
-import { BookOpenTextIcon, TriangleAlertIcon } from 'lucide-react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { useState } from 'react'
+import { BookOpenTextIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
-import { Message } from '@/components/home'
+import { Blank, Message, Trouble } from '@/components/pieces'
 import { StoryProgressView } from '@/components/project/story-progress'
 import { StoryReader } from '@/components/project/story-reader'
 import { StorySetupView } from '@/components/project/story-setup'
 import { ClaudeNotice } from '@/components/session/claude-notice'
-import { errorText, type useAiJob } from '@/hooks/use-ai-job'
-import type { ClaudeStatus, ProjectSummary, Story, StoryOptions } from '@shared/types'
+import { useLive } from '@/hooks/use-live'
+import type { useAiJob } from '@/hooks/use-ai-job'
+import type { ClaudeStatus, ProjectSummary, StoryOptions } from '@shared/types'
 
 interface StoryPanelProps {
   project: ProjectSummary
@@ -23,8 +22,6 @@ interface StoryPanelProps {
 
 export function StoryPanel({ project, job, choosing, onChoosing, claude, onCheckClaude, onOpen }: StoryPanelProps) {
   const [version, setVersion] = useState<string | undefined>()
-  const [story, setStory] = useState<Story | null | undefined>()
-  const [error, setError] = useState<string | null>(null)
   const [reloads, setReloads] = useState(0)
   const { state } = job
 
@@ -35,31 +32,8 @@ export function StoryPanel({ project, job, choosing, onChoosing, claude, onCheck
     setVersion(undefined)
   }
 
-  useEffect(() => {
-    let stopped = false
-    const load = () => window.buildlog.getStory(project.id, version).then(
-      (next) => {
-        if (stopped) return
-        setStory(next)
-        setError(null)
-      },
-      (e) => !stopped && setError(errorText(e)),
-    )
-    void load()
-    // New requests only change the note about what is not included. The documents stay as they are.
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const off = window.buildlog.onChanged(() => {
-      timer ??= setTimeout(() => {
-        timer = null
-        void load()
-      }, 1_000)
-    })
-    return () => {
-      stopped = true
-      off()
-      if (timer) clearTimeout(timer)
-    }
-  }, [project.id, version, state.runs, reloads])
+  // New requests only change the note about what is not included. The documents stay as they are.
+  const { data: story, error } = useLive(project.id, () => window.buildlog.getStory(project.id, version), { again: `${version}:${state.runs}:${reloads}` })
 
   const generate = (options: StoryOptions) => {
     onChoosing(false)
@@ -72,17 +46,15 @@ export function StoryPanel({ project, job, choosing, onChoosing, claude, onCheck
   if (choosing) return <StorySetupView project={project} onCancel={() => onChoosing(false)} onGenerate={generate} />
 
   const failed = state.phase === 'error' && (
-    <Alert variant="destructive" className="mx-5 mt-6 w-auto max-w-[44rem] md:mx-8">
-      <TriangleAlertIcon />
-      <AlertTitle>The story was not finished</AlertTitle>
-      <AlertDescription>
+    <Trouble className="mx-5 mt-6 w-auto max-w-[44rem] md:mx-8" title="The story was not finished" text={
+      <>
         {state.message} Parts Claude has already read are kept, so trying again is quicker.
         <span className="mt-2.5 flex gap-2">
           <Button variant="outline" size="xs" onClick={() => generate({ ...(JSON.parse(state.input) as StoryOptions), readAgain: false })}>Try again</Button>
           <Button variant="ghost" size="xs" onClick={() => { job.reset(); onChoosing(true) }}>Change the selection</Button>
         </span>
-      </AlertDescription>
-    </Alert>
+      </>
+    } />
   )
 
   if (error && !story) return <Message title="The story could not be opened" text={error} />
@@ -92,14 +64,9 @@ export function StoryPanel({ project, job, choosing, onChoosing, claude, onCheck
   return (
     <div className="scroll-area min-h-0 flex-1 border-t">
       {failed}
-      <Empty className="min-h-[60vh]">
-        <EmptyHeader>
-          <EmptyMedia variant="icon"><BookOpenTextIcon /></EmptyMedia>
-          <EmptyTitle>No story yet</EmptyTitle>
-          <EmptyDescription>Claude can read every session in this project and work out how it came to be: the first idea, what changed and why, what went wrong, and who decided what. You get a development journey, a case study and interview notes.</EmptyDescription>
-        </EmptyHeader>
-        <EmptyContent><Button size="sm" onClick={() => onChoosing(true)}>Choose sessions</Button></EmptyContent>
-      </Empty>
+      <Blank icon={BookOpenTextIcon} className="min-h-[60vh]" title="No story yet" text="Claude can read every session in this project and work out how it came to be: the first idea, what changed and why, what went wrong, and who decided what. You get a development journey, a case study and interview notes.">
+        <Button size="sm" onClick={() => onChoosing(true)}>Choose sessions</Button>
+      </Blank>
     </div>
   )
 }

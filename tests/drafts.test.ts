@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { addToDraft, draftFolder, getDraft, moveDraft, newDraft, setDraft } from './drafts'
+import { addToDraft, draftFolder, getDraft, moveDraft, newDraft, setDraft } from '../src/renderer/src/lib/drafts'
 
 const picture = { name: 'a.png', mediaType: 'image/png' as const, data: 'AA==' }
 

@@ -1,10 +1,9 @@
 import type { EntryDetail, EntrySummary, FileChange, SessionSummary } from '@shared/types'
 import { mergeKinds, type Store } from './db'
+import { clock } from './transcript/text'
 import { redact } from '@shared/redact'
 
-const two = (n: number) => String(n).padStart(2, '0')
 const day = (ts: number) => new Date(ts).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
-const time = (ts: number) => `${two(new Date(ts).getHours())}:${two(new Date(ts).getMinutes())}`
 const EVIDENCE = { verified: 'verified', snapshot: 'verified from file history', inferred: 'inferred from a command' } as const
 const STATUS = { done: 'Completed', working: 'In progress', interrupted: 'Stopped before finishing', failed: 'Failed' } as const
 const HEADINGS = { feature: 'Features implemented', improvement: 'Improvements', fix: 'Bugs fixed', decision: 'Decisions and approach' } as const
@@ -19,7 +18,7 @@ const code = (text: string) => {
 }
 const counts = (f: { additions: number | null; deletions: number | null }) => (f.additions === null ? '' : ` (+${f.additions} −${f.deletions ?? 0})`)
 
-export interface MergedFile {
+interface MergedFile {
   path: string
   kind: FileChange['kind']
   evidence: FileChange['evidence']
@@ -30,7 +29,7 @@ export interface MergedFile {
 }
 
 /** One row per file, across any number of changes. */
-export function mergeChanges(changes: { file: FileChange; seq: number }[]): MergedFile[] {
+function mergeChanges(changes: { file: FileChange; seq: number }[]): MergedFile[] {
   const groups = new Map<string, { file: FileChange; seq: number }[]>()
   for (const change of changes) groups.set(change.file.path, [...(groups.get(change.file.path) ?? []), change])
   const rank = { inferred: 0, snapshot: 1, verified: 2 }
@@ -49,7 +48,7 @@ export function mergeChanges(changes: { file: FileChange; seq: number }[]): Merg
 }
 
 function entryMarkdown(entry: EntrySummary, detail: EntryDetail): string {
-  const out = [`#### ${entry.seq}. ${time(entry.ts)}`, '', '**Request**', '', detail.prompt ? quote(detail.prompt) : '> (image only)', '']
+  const out = [`#### ${entry.seq}. ${clock(entry.ts)}`, '', '**Request**', '', detail.prompt ? quote(detail.prompt) : '> (image only)', '']
   const facts = [STATUS[entry.status], `label: ${entry.label} (inferred)`, entry.imageCount && `${entry.imageCount} image${entry.imageCount > 1 ? 's' : ''} attached`, entry.rewound && 'later rewound'].filter(Boolean)
   out.push(`_${facts.join(', ')}_`, '')
   if (entry.summary) out.push('**What Claude did**', '', entry.summary, '')
@@ -81,8 +80,8 @@ export function toMarkdown(store: Store, session: SessionSummary): string {
     `# ${session.title}`, '',
     `| | |`, `|---|---|`,
     `| Project | ${cell(session.projectName)} (${code(session.projectId)}) |`,
-    `| Started | ${day(session.startedAt)}, ${time(session.startedAt)} |`,
-    `| Last activity | ${day(session.updatedAt)}, ${time(session.updatedAt)} |`,
+    `| Started | ${day(session.startedAt)}, ${clock(session.startedAt)} |`,
+    `| Last activity | ${day(session.updatedAt)}, ${clock(session.updatedAt)} |`,
     `| Requests | ${session.promptCount} |`, `| Files changed | ${files.length} |`,
     `| Session ID | ${code(session.id)} |`, '',
     'Files marked "verified" are proven by recorded tool results or file history. Files marked "inferred" were worked out from the text of a shell command. Summaries quote or shorten Claude\'s own messages.', '',

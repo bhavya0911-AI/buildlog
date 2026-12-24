@@ -7,8 +7,6 @@ import { Hint } from '@/components/hint'
 import { getDraft, setDraft, useDraft } from '@/lib/drafts'
 import { IMAGE_COUNT, IMAGE_LIMIT, IMAGE_TYPES, PROVIDER_MODES, type AgentId, type ChatImage, type ChatMode, type ChatModel, type ChatOptions } from '@shared/chat'
 
-export const MODES = PROVIDER_MODES.claude
-
 interface ComposerProps {
   agent?: AgentId
   claude?: boolean

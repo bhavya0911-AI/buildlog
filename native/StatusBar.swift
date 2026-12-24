@@ -195,7 +195,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
   @objc private func openApp() { open() }
 }
 
-private func rgb(_ hex: String) -> NSColor {
-  let n = Int(hex.dropFirst(), radix: 16) ?? 0
+func rgb(_ hex: String) -> NSColor {
+  let n = Int(hex.dropFirst(), radix: 16) ?? 0xffffff
   return NSColor(srgbRed: CGFloat(n >> 16 & 255) / 255, green: CGFloat(n >> 8 & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1)
 }

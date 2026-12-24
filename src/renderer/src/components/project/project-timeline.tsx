@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Message } from '@/components/home'
+import { Message } from '@/components/pieces'
 import { Timeline } from '@/components/session/timeline'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useProjectData } from '@/hooks/use-data'

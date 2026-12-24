@@ -3,16 +3,17 @@ import { AppLogo } from '@/components/app-logo'
 import { useMemo, useRef, type ReactNode } from 'react'
 import { EyeOffIcon, FolderSearchIcon, GitForkIcon, RefreshCwIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { Blank, Message } from '@/components/pieces'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { VirtualRows, type RowGroup } from '@/components/virtual-rows'
+import { useSyncStatus } from '@/hooks/use-data'
 import { rowMemory, type RowMemory } from '@/hooks/use-rows'
 import { SyncBadge } from '@/components/sync-badge'
 import { TitleBar } from '@/components/title-bar'
 import { ago, count, date, dayKey, fullDate, whole } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import type { ProjectSummary, SessionSummary, SyncStatus } from '@shared/types'
+import type { ProjectSummary, SessionSummary } from '@shared/types'
 
 interface HomeProps {
   filter: SessionApp | 'all'
@@ -21,7 +22,6 @@ interface HomeProps {
   hidden: boolean
   onSettings: () => void
   error: string | null
-  sync: SyncStatus | null
   syncing: boolean
   onSync: () => void
   onOpen: (id: string) => void
@@ -56,13 +56,12 @@ function groupByAge(sessions: SessionSummary[]): RowGroup<SessionSummary>[] {
   return [...groups].map(([name, rows]) => ({ key: name, label: name, rows }))
 }
 
-export function Home({ filter, projects, hidden, onSettings, error, sync, syncing, onSync, onOpen, onAddRoot }: HomeProps) {
+export function Home({ filter, projects, hidden, onSettings, error, syncing, onSync, onOpen, onAddRoot }: HomeProps) {
   const sessions = useMemo(() => projects?.flatMap((p) => p.sessions).sort((a, b) => b.updatedAt - a.updatedAt) ?? [], [projects])
   const today = dayKey(Date.now())
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the groups are named after today
   const groups = useMemo(() => groupByAge(sessions), [sessions, today])
   const scroller = useRef<HTMLDivElement>(null)
-  const firstImport = sessions.length === 0 && sync?.phase !== 'idle'
   return (
     <div className="flex h-full min-h-0 flex-col">
       <TitleBar
@@ -78,39 +77,8 @@ export function Home({ filter, projects, hidden, onSettings, error, sync, syncin
         <div className="w-full max-w-[110rem] px-5 pt-2 pb-16 md:px-8">
           {error ? (
             <Message title="Buildlog could not open its database" text={error} />
-          ) : projects === null || (firstImport && !sessions.length) ? (
-            <div className="flex flex-col gap-4 pt-10" aria-busy="true" aria-label="Loading sessions">
-              {Array.from({ length: 6 }, (_, i) => (
-                <div key={i} className="flex flex-col gap-2 py-1">
-                  <Skeleton className="h-4 w-2/5" />
-                  <Skeleton className="h-3.5 w-3/4" />
-                </div>
-              ))}
-            </div>
-          ) : sessions.length === 0 && hidden ? (
-            <Empty className="min-h-[60vh]">
-              <EmptyHeader>
-                <EmptyMedia variant="icon"><EyeOffIcon /></EmptyMedia>
-                <EmptyTitle>Your sessions are hidden</EmptyTitle>
-                <EmptyDescription>They were made with providers that are turned off. Add one in Settings to see its sessions again.</EmptyDescription>
-              </EmptyHeader>
-              <EmptyContent><Button variant="outline" size="sm" onClick={onSettings}>Open Settings</Button></EmptyContent>
-            </Empty>
-          ) : sessions.length === 0 ? (
-            <Empty className="min-h-[60vh]">
-              <EmptyHeader>
-                <EmptyMedia variant="icon"><FolderSearchIcon /></EmptyMedia>
-                <EmptyTitle>{sync?.roots.some((r) => r.exists) ? 'No sessions yet' : 'Session data not found'}</EmptyTitle>
-                <EmptyDescription>
-                  {sync?.roots.some((r) => r.exists)
-                    ? 'Start a session in any project. It will show up here within a few seconds.'
-                    : 'Choose a data folder or add a provider in Settings.'}
-                </EmptyDescription>
-              </EmptyHeader>
-              <EmptyContent>
-                <Button variant="outline" size="sm" onClick={onAddRoot}>Choose folder</Button>
-              </EmptyContent>
-            </Empty>
+          ) : !projects || !sessions.length ? (
+            <NoSessions loading={!projects} hidden={hidden} onSettings={onSettings} onAddRoot={onAddRoot} />
           ) : (
             <>
               <SessionHeadings>{count(sessions.length, 'session')} in {count(projects.length, 'project')}</SessionHeadings>
@@ -120,6 +88,32 @@ export function Home({ filter, projects, hidden, onSettings, error, sync, syncin
         </div>
       </div>
     </div>
+  )
+}
+
+function NoSessions({ loading, hidden, onSettings, onAddRoot }: { loading: boolean } & Pick<HomeProps, 'hidden' | 'onSettings' | 'onAddRoot'>) {
+  const sync = useSyncStatus()
+  if (loading || sync?.phase !== 'idle') return (
+    <div className="flex flex-col gap-4 pt-10" aria-busy="true" aria-label="Loading sessions">
+      {Array.from({ length: 6 }, (_, i) => (
+        <div key={i} className="flex flex-col gap-2 py-1">
+          <Skeleton className="h-4 w-2/5" />
+          <Skeleton className="h-3.5 w-3/4" />
+        </div>
+      ))}
+    </div>
+  )
+  if (hidden) return (
+    <Blank className="min-h-[60vh]" icon={EyeOffIcon} title="Your sessions are hidden" text="They were made with providers that are turned off. Add one in Settings to see its sessions again.">
+      <Button variant="outline" size="sm" onClick={onSettings}>Open Settings</Button>
+    </Blank>
+  )
+  return (
+    <Blank className="min-h-[60vh]" icon={FolderSearchIcon} {...(sync.roots.some((r) => r.exists)
+      ? { title: 'No sessions yet', text: 'Start a session in any project. It will show up here within a few seconds.' }
+      : { title: 'Session data not found', text: 'Choose a data folder or add a provider in Settings.' })}>
+      <Button variant="outline" size="sm" onClick={onAddRoot}>Choose folder</Button>
+    </Blank>
   )
 }
 
@@ -160,16 +154,5 @@ export function SessionRow({ session, onOpen, project = true }: { session: Sessi
         <span className="truncate text-right text-muted-foreground xl:text-left" title={fullDate(session.updatedAt)}>{ago(session.updatedAt)}</span>
         <span className="hidden xl:block"><SyncBadge session={session} /></span>
       </button>
-  )
-}
-
-export function Message({ title, text }: { title: string; text: string }) {
-  return (
-    <Empty className="min-h-[60vh]">
-      <EmptyHeader>
-        <EmptyTitle>{title}</EmptyTitle>
-        <EmptyDescription>{text}</EmptyDescription>
-      </EmptyHeader>
-    </Empty>
   )
 }

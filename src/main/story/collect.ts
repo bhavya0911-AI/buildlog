@@ -4,16 +4,11 @@ import { join } from 'node:path'
 import { NO_PROJECT, type EntrySummary, type ProjectSummary, type SessionSummary, type StoryCandidate, type StoryRef } from '@shared/types'
 import type { Store } from '../db'
 import { redactWithCount } from '@shared/redact'
-import { clip } from '../transcript/text'
+import { clip, fill, stamp } from '../transcript/text'
 
 /** About 30,000 tokens. Small enough that Claude notes every request, large enough to see how they connect. */
-export const CHUNK_LIMIT = 115_000
+const CHUNK_LIMIT = 115_000
 
-const two = (n: number) => String(n).padStart(2, '0')
-export const stamp = (ts: number) => {
-  const d = new Date(ts)
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
-}
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 const day = (ts: number) => new Date(ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
 
@@ -52,7 +47,7 @@ export function findCandidates(store: Store, project: ProjectSummary, all: Proje
 const counted = (store: Store, session: SessionSummary) => store.entries(session.id, session.syncState === 'live').filter((e) => e.counted)
 
 /** Claude Code keeps a separate list of everything typed. It outlives the transcripts, so it shows which ones are gone. */
-export function findLostSessions(roots: string[], project: ProjectSummary, known: ReadonlySet<string>): { count: number; first: number; last: number } | null {
+function findLostSessions(roots: string[], project: ProjectSummary, known: ReadonlySet<string>): { count: number; first: number; last: number } | null {
   const lost = new Map<string, number[]>()
   for (const root of roots) {
     let text = ''
@@ -77,9 +72,10 @@ export function findLostSessions(roots: string[], project: ProjectSummary, known
 }
 
 /** What the history cannot show, in plain words. */
-export function findGaps(store: Store, sessions: SessionSummary[], all: ProjectSummary[], lost: ReturnType<typeof findLostSessions>): string[] {
+export function findGaps(store: Store, sessions: SessionSummary[], all: ProjectSummary[], project: ProjectSummary, roots: string[]): string[] {
   // A session you deleted is left out on purpose. It is not a gap.
   const known = new Set([...all.flatMap((p) => p.sessions).map((s) => s.id), ...store.deletedSessions()])
+  const lost = findLostSessions(roots, project, known)
   const gaps: string[] = []
   if (lost) gaps.push(`${plural(lost.count, 'earlier session')} from this project ${lost.count === 1 ? 'is' : 'are'} missing. Claude Code’s prompt list mentions ${lost.count === 1 ? 'it' : 'them'} (${day(lost.first)}${day(lost.first) === day(lost.last) ? '' : ` to ${day(lost.last)}`}), but the transcript${lost.count === 1 ? ' is' : 's are'} gone.`)
   for (const s of sessions) {
@@ -202,18 +198,7 @@ export function toChunks(requests: StoryRequest[], limit = CHUNK_LIMIT): Chunk[]
       return { n: ref.n, text: `${i ? `<request number="${ref.n}" continued="part ${i + 1} of ${total}">\n` : ''}${body}${i < total - 1 ? `\n(request ${ref.n} continues in the next part)\n</request>` : ''}` }
     })
   })
-  const chunks: Chunk[] = []
-  let current: Chunk = { text: '', refs: [] }
-  for (const piece of pieces) {
-    if (current.text && current.text.length + piece.text.length > limit) {
-      chunks.push(current)
-      current = { text: '', refs: [] }
-    }
-    current.text += `${current.text && '\n\n'}${piece.text}`
-    if (!current.refs.includes(piece.n)) current.refs.push(piece.n)
-  }
-  if (current.text) chunks.push(current)
-  return chunks
+  return fill(pieces, limit, (piece) => piece.text).map((part) => ({ text: part.map((p) => p.text).join('\n\n'), refs: [...new Set(part.map((p) => p.n))] }))
 }
 
 /** One line for each request outside the part being read, so Claude can tell what came before and after. */

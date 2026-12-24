@@ -1,6 +1,6 @@
 import { EVENT_KINDS, type Actor, type Basis, type EventKind, type StoryAnalysis, type StoryEvent, type StoryNote } from '@shared/types'
 import type { StoryRequest } from './collect'
-import { stamp } from './collect'
+import { stamp } from '../transcript/text'
 
 type Json = Record<string, any>
 

@@ -10,14 +10,10 @@ const open = new Map<string, number>()
 const letGo = new Set<string>()
 /** The mode and model of chats that were let go, so the next message does not go out under another chat's. */
 const kept = new Map<string, ChatOptions>()
-let version = 0
 let ready = false
 const early: ChatEvent[] = []
 
-const bump = () => {
-  version++
-  for (const listener of listeners) listener()
-}
+const bump = () => listeners.forEach((listener) => listener())
 
 function apply(event: ChatEvent): void {
   if (event.type === 'chat') {
@@ -71,11 +67,7 @@ const subscribe = (listener: () => void) => {
   return () => void listeners.delete(listener)
 }
 
-export function useChatVersion(): number {
-  return useSyncExternalStore(subscribe, () => version)
-}
-
-export function useChat(sessionId: string): ChatSnapshot | undefined {
+function useChat(sessionId: string): ChatSnapshot | undefined {
   return useSyncExternalStore(subscribe, () => chats.get(sessionId))
 }
 

@@ -5,7 +5,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EntryDetails } from '@/components/session/entry-details'
-import { errorText } from '@/hooks/use-ai-job'
+import { errorText } from '@/lib/notify'
 import { count, date, time } from '@/lib/format'
 import type { StorySource } from '@shared/types'
 

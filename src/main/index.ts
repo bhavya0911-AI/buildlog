@@ -2,31 +2,30 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { baseTheme, isPanelTheme, STORY_DOCS, THEMES, type AiEvent, type ProjectSummary, type SessionSummary, type Settings, type StoryDocKind, type StoryExport, type StoryOptions, type SyncStatus, type Theme } from '@shared/types'
-import type { PlanDoc } from '@shared/plan'
+import { AGENTS, CHAT_MODES, IMAGE_COUNT, IMAGE_LIMIT, IMAGE_TYPES, type AgentId, type ChatAnswer, type ChatImage, type ChatOptions, type Elsewhere } from '@shared/chat'
+import { baseTheme, isPanelTheme, STORY_DOCS, THEMES, type BuildlogApi, type ProjectSummary, type SessionSummary, type Settings, type StoryDocKind, type StoryExport, type StoryOptions, type SyncStatus, type Theme } from '@shared/types'
+import { mergeLimits, type ProviderLimits } from '@shared/usage'
+import { claudeConnection } from './ai/claude-cli'
 import { AiJobs } from './ai/jobs'
-import { claudeConnection, cleanEnv } from './ai/claude-cli'
 import { AntigravityAgent } from './chat/antigravity'
-import { CodexAgent } from './chat/codex'
-import { connectProvider, providerModels, providerStatus, validEffort, validModel } from './chat/providers'
 import { CHAT_FLAGS, ClaudeAgent } from './chat/claude'
+import { CodexAgent } from './chat/codex'
 import { ChatManager, type ChatPlace } from './chat/manager'
 import { withChats } from './chat/pending'
+import { connectProvider, providerModels, providerStatus, validEffort, validModel } from './chat/providers'
 import { sessionCwd } from './chat/where'
-import { CHAT_MODES, IMAGE_COUNT, IMAGE_LIMIT, IMAGE_TYPES, type AgentId, type ChatAnswer, type ChatImage, type ChatOptions } from '@shared/chat'
-import { LimitReader } from './limits'
-import { AGENTS } from '@shared/chat'
-import { mergeLimits, type ProviderLimits } from '@shared/usage'
-import { t3Summary } from './t3-usage'
-import { projectTimeline } from './project-timeline'
-import { forgetNews, projectNews, syncProjectNews } from './project-news'
-import { PROJECTS, Store } from './db'
+import { cleanName, PROJECTS, Store } from './db'
 import { exportName, toJson, toMarkdown } from './export'
+import { LimitReader } from './limits'
+import { cleanEnv } from './process'
+import { forgetNews, projectNews, syncProjectNews } from './project-news'
+import { projectTimeline } from './project-timeline'
+import { answerWith, chooseFile, chooseFolder, dataDir, onQuit, onRefreshLimits, openWindow, reveal, send, setLook, showLimits, startSync, type Look } from './shell'
 import { storyFileName, storyJson, storyMarkdown } from './story/export'
 import { StoryJobs } from './story/pipeline'
-import { findLiveSessions, findOpenSessions, findRoots } from './sync/discover'
+import { findOpenSessions, findRoots } from './sync/discover'
 import type { WorkerRequest } from './sync/worker'
-import { chooseFile, chooseFolder, dataDir, handle, onQuit, onRefreshLimits, openWindow, reveal, send, setLook, showLimits, startSync, type Look } from './shell'
+import { t3Summary } from './t3-usage'
 
 let store: Store
 let post: (message: WorkerRequest) => void = () => {}
@@ -50,8 +49,8 @@ const scan = (force: string[] = []) => new Promise<void>((done) => {
 
 function startWorker(): void {
   const settings = store.settings()
-  const tell = startSync((message) => {
-    if (message.type === 'status') send('sync-status', (status = message.status))
+  post = startSync((message) => {
+    if (message.type === 'status') send('syncStatus', (status = message.status))
     else if (message.type === 'changed') send('changed', message.sessionIds)
     else if (message.type === 'scanned') {
       waiting.get(message.id)?.()
@@ -59,68 +58,73 @@ function startWorker(): void {
     } else if (message.type === 'failed') {
       post = () => {}
       status = { ...status, phase: 'idle', progress: null, errors: [`Syncing stopped: ${message.message}`] }
-      send('sync-status', status)
+      send('syncStatus', status)
       for (const done of waiting.values()) done()
       waiting.clear()
       setTimeout(startWorker, 5_000)
     }
   })
-  post = tell
   post({ type: 'start', database: store.path, options: { extraRoots: settings.extraRoots, autoSync: settings.autoSync, shellConfigDir } })
 }
 
-let live: { at: number; ids: Set<string> } = { at: 0, ids: new Set() }
+const roots = () => (status.roots.length ? status.roots : findRoots())
+let open: { at: number; sessions: ReturnType<typeof findOpenSessions> } = { at: 0, sessions: new Map() }
+/** The sessions Claude Code is working on right now. Not looked up again for a moment. */
 function liveSessions(): Set<string> {
-  if (Date.now() - live.at > 1_500) live = { at: Date.now(), ids: findLiveSessions(status.roots.length ? status.roots : findRoots()) }
-  return live.ids
+  if (Date.now() - open.at > 1_500) open = { at: Date.now(), sessions: findOpenSessions(roots()) }
+  return new Set([...open.sessions].flatMap(([id, { busy }]) => (busy ? [id] : [])))
 }
 
-const roots = () => (status.roots.length ? status.roots : findRoots())
 /** Every project, with sessions just started in the chat that Claude Code has not saved yet. */
 const allProjects = (busy: ReadonlySet<string> = new Set()) => withChats(store.projects(liveSessions(), busy), chats.starting())
 
-function session(id: unknown): SessionSummary {
+const gone = (what: string) => new Error(`That ${what} is not in Buildlog any more.`)
+
+function session(id: string): SessionSummary {
   // A session started in the chat may not be saved yet, so then the whole list is needed.
-  const found = typeof id !== 'string' ? null : store.session(id, liveSessions()) ?? (chats.has(id) ? allProjects().flatMap((p) => p.sessions).find((s) => s.id === id) : null)
-  if (!found) throw new Error('That session is not in Buildlog any more.')
+  const found = store.session(id, liveSessions()) ?? (chats.has(id) ? allProjects().flatMap((p) => p.sessions).find((s) => s.id === id) : null)
+  if (!found) throw gone('session')
   return found
 }
 
-function visibleProject(p: ProjectSummary, enabled = store.settings().enabledProviders): ProjectSummary {
-  return enabled ? { ...p, sessions: p.sessions.filter(s => enabled.includes(s.agent)) } : p
-}
+const enabled = () => store.settings().enabledProviders
+const visible = (p: ProjectSummary, agents = enabled()): ProjectSummary => (agents ? { ...p, sessions: p.sessions.filter((s) => agents.includes(s.agent)) } : p)
 
-function project(id: unknown): ProjectSummary {
+function project(id: string): ProjectSummary {
   const unread = chats.starting().filter((c) => c.projectId === id && !store.session(c.sessionId))
-  const found = withChats(store.projects(liveSessions(), undefined, String(id)), unread).find((p) => p.id === id)
-  if (!found) throw new Error('That project is not in Buildlog any more.')
-  return visibleProject(found)
+  const found = withChats(store.projects(liveSessions(), undefined, id), unread).find((p) => p.id === id)
+  if (!found) throw gone('project')
+  return visible(found)
 }
 /** For stories, which also look at what other projects did here. */
-function withAll(id: unknown): [ProjectSummary, ProjectSummary[]] {
-  const enabled = store.settings().enabledProviders ?? []
-  const all = allProjects().map(p => visibleProject(p, enabled))
+function withAll(id: string | undefined): [ProjectSummary, ProjectSummary[]] {
+  const agents = enabled() ?? []
+  const all = allProjects().map((p) => visible(p, agents))
   const found = all.find((p) => p.id === id)
-  if (!found) throw new Error('That project is not in Buildlog any more.')
+  if (!found) throw gone('project')
   return [found, all]
 }
-const projectOf = (storyId: unknown) => withAll(store.storyRow(String(storyId))?.project)
+const projectOf = (storyId: string) => withAll(store.storyRow(storyId)?.project)
 
-const docKind = (kind: unknown): StoryDocKind => {
-  if (!STORY_DOCS.includes(kind as StoryDocKind)) throw new Error('Unknown document')
-  return kind as StoryDocKind
+function docKind(kind: StoryDocKind): StoryDocKind {
+  if (!STORY_DOCS.includes(kind)) throw new Error('Unknown document')
+  return kind
 }
-const storyOptions = (options: StoryOptions): StoryOptions => ({
-  sessionIds: Array.isArray(options?.sessionIds) ? options.sessionIds.filter((s) => typeof s === 'string') : [],
-  context: String(options?.context ?? '').slice(0, 20_000), includeInterview: options?.includeInterview === true, readAgain: options?.readAgain === true,
-})
+const storyOptions = (options: StoryOptions): StoryOptions => ({ ...options, context: options.context.slice(0, 20_000) })
 
-const PLAN_LIMIT = 8_000_000
-function savePlan(id: unknown, doc: PlanDoc, expected?: PlanDoc | null): void {
-  if (typeof id !== 'string' || !id || doc?.type !== 'doc' || !Array.isArray(doc.content)) throw new Error('That is not a plan.')
-  if (JSON.stringify(doc).length > PLAN_LIMIT) throw new Error('This plan is too long to save. Remove some of it.')
-  const updatedAt = store.savePlan(id, doc, expected)
-  send('plan-changed', { projectId: id, doc, updatedAt })
+function named(name: string): string {
+  const clean = cleanName(name)
+  if (!clean) throw new Error('Type a name first.')
+  return clean
+}
+
+const isFolder = (path: string) => existsSync(path) && statSync(path).isDirectory()
+/** Agents are only started in folders you picked and in known projects. */
+const isKnown = (folder: string) => chosen.has(folder) || allProjects().some((p) => p.path === folder)
+
+/** Each agent starts with what you last picked for it. */
+function rememberOptions(agent: AgentId, options: ChatOptions): void {
+  store.saveSettings(agent === 'claude' ? { chat: options } : { providerOptions: { ...store.settings().providerOptions, [agent]: options } })
 }
 
 /** Asks where to save, then writes. Tests point BUILDLOG_EXPORT_DIR at a folder instead. */
@@ -131,31 +135,30 @@ async function saveAs(title: string, name: string, content: () => string): Promi
   return path
 }
 
-function registerIpc(): void {
-  handle('projects', () => allProjects(syncing))
-  handle('arrange', (id, ids) => {
-    if (!Array.isArray(ids) || !ids.every((one) => typeof one === 'string')) throw new Error('That is not an order.')
-    store.arrange(id === null ? PROJECTS : project(id).id, ids)
-  })
-  handle('rename-session', (id, name) => {
-    const clean = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim().slice(0, 120) : ''
-    if (!clean) throw new Error('Type a name first.')
-    store.rename('session', session(id).id, clean)
+type Answered = Exclude<keyof BuildlogApi, `on${string}` | 'platform' | 'prefs' | 'savePlanNow'>
+type Handlers = { [K in Answered]: (...args: Parameters<BuildlogApi[K]>) => ReturnType<BuildlogApi[K]> | Awaited<ReturnType<BuildlogApi[K]>> }
+
+const PLAN_LIMIT = 8_000_000
+
+/** Answers `window.buildlog`, call for call. An argument the page leaves out arrives as null. */
+const handlers: Handlers = {
+  listProjects: () => allProjects(syncing),
+  arrange: (id, ids) => store.arrange(id === null ? PROJECTS : project(id).id, ids),
+  renameSession(id, name) {
+    store.rename('session', session(id).id, named(name))
     send('changed', [])
-  })
-  handle('rename-project', (id, name) => {
-    const clean = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim().slice(0, 120) : ''
-    if (!clean) throw new Error('Type a name first.')
-    store.rename('project', project(id).id, clean)
+  },
+  renameProject(id, name) {
+    store.rename('project', project(id).id, named(name))
     send('changed', [])
-  })
-  handle('delete-session', (id) => {
+  },
+  deleteSession(id) {
     const target = session(id).id
     chats.forget(target)
     store.deleteSession(target)
     send('changed', [])
-  })
-  handle('delete-project', (id) => {
+  },
+  deleteProject(id) {
     const target = project(id).id
     // Some may not have been read from their transcripts yet. They must not come back with the next sync.
     const own = chats.starting().filter((chat) => chat.projectId === target).map((chat) => chat.sessionId)
@@ -163,55 +166,49 @@ function registerIpc(): void {
     store.deleteProject(target, own)
     forgetNews(target)
     send('changed', [])
-    send('plan-changed', { projectId: target, removed: true })
-  })
-  handle('restore-deleted', async () => {
+    send('planChanged', { projectId: target, removed: true })
+  },
+  restoreDeleted() {
     store.restoreDeleted()
-    await scan()
-  })
-  handle('entries', (id) => {
-    const s = session(id)
-    // Not saved yet. A copy already holds everything its original did.
-    if (!s.sourcePath) return s.forkedFrom ? store.entries(s.forkedFrom).map((e) => ({ ...e, sessionId: s.id })) : []
-    return store.entries(s.id, s.syncState === 'live')
-  })
-  handle('entry', (id, entry) => {
-    const from = chats.forkOf(String(id))
-    return store.entry(String(id), String(entry)) ?? (from ? store.entry(from, String(entry)) : null)
-  })
-  handle('t3-usage', () => t3Summary(join(homedir(), '.t3', 'userdata')))
-  handle('usage', () => store.usage())
-  handle('session-tokens', (id) => store.sessionTokens(String(id)))
-  handle('plan-limits', () => store.limits())
-  handle('provider-limits', () => {
-    limits.refresh(false, store.settings().enabledProviders ?? [])
+    return scan()
+  },
+  listEntries: (id) => store.entries(id, session(id).syncState === 'live'),
+  getEntry: (id, entry) => store.entry(id, entry),
+  getT3Usage: () => t3Summary(join(homedir(), '.t3', 'userdata')),
+  getUsage: () => store.usage(),
+  getSessionTokens: (id) => store.sessionTokens(id),
+  getProviderLimits() {
+    limits.refresh(false, enabled() ?? [])
     return store.providerLimits()
-  })
-  handle('search', (query) => store.search(String(query)))
-  handle('search-session', (id, query) => store.searchSession(String(id), String(query)))
-  handle('sync-status', () => status)
-  handle('sync-now', async (id?: string) => {
-    const ids = typeof id === 'string' ? [id] : []
+  },
+  search: (query) => store.search(query),
+  searchSession: (id, query) => store.searchSession(id, query),
+  getSyncStatus: () => status,
+  async syncNow(id) {
+    const ids = id ? [id] : []
     for (const one of ids) syncing.add(one)
     send('changed', ids)
     await scan(ids)
     for (const one of ids) syncing.delete(one)
-    live.at = 0
+    open.at = 0
     send('changed', ids)
-  })
-  handle('settings', () => store.settings())
-  handle('save-prefs', (prefs: Record<string, string>) => {
-    store.savePrefs(Object.fromEntries(Object.entries(prefs ?? {}).filter(([key, value]) => key.length < 100 && typeof value === 'string' && value.length < 1_000).slice(0, 100)))
+  },
+  getSettings: () => store.settings(),
+  savePrefs(prefs) {
+    store.savePrefs(Object.fromEntries(Object.entries(prefs).filter(([key, value]) => key.length < 100 && value.length < 1_000).slice(0, 100)))
     setLook(look(store.settings().theme))
-  })
-  handle('update-settings', (patch: Partial<Settings>) => {
+  },
+  updateSettings(patch) {
     const clean: Partial<Settings> = {}
-    if (Array.isArray(patch.enabledProviders)) clean.enabledProviders = AGENTS.filter(id => patch.enabledProviders!.includes(id))
-    if (patch.theme && THEMES.includes(patch.theme)) clean.theme = patch.theme
-    if (patch.startPage === 'plans' || patch.startPage === 'sessions') clean.startPage = patch.startPage
-    if (typeof patch.summary === 'boolean') clean.summary = patch.summary
-    if (typeof patch.autoSync === 'boolean') clean.autoSync = patch.autoSync
-    if (Array.isArray(patch.extraRoots)) clean.extraRoots = patch.extraRoots.filter((r) => typeof r === 'string')
+    const take = <K extends keyof Settings>(key: K, fits: (value: NonNullable<Settings[K]>) => boolean) => {
+      if (patch[key] != null && fits(patch[key])) clean[key] = patch[key]
+    }
+    if (patch.enabledProviders) clean.enabledProviders = AGENTS.filter((id) => patch.enabledProviders!.includes(id))
+    take('theme', (theme) => THEMES.includes(theme))
+    take('startPage', (page) => page === 'plans' || page === 'sessions')
+    take('summary', () => true)
+    take('autoSync', () => true)
+    take('extraRoots', () => true)
     const next = store.saveSettings(clean)
     if (clean.enabledProviders) {
       updateMenuLimits()
@@ -220,192 +217,168 @@ function registerIpc(): void {
     if (clean.theme) setLook(look(clean.theme))
     if (clean.autoSync !== undefined || clean.extraRoots) post({ type: 'configure', options: { autoSync: next.autoSync, extraRoots: next.extraRoots } })
     return next
-  })
-  handle('add-root', async () => {
+  },
+  async addRoot() {
     const folder = await chooseFolder({ title: 'Choose a Claude Code data folder', message: 'Choose the folder that contains “projects”.', hidden: true })
-    if (!folder) return null
-    const next = store.saveSettings({ extraRoots: [...new Set([...store.settings().extraRoots, folder])] })
-    post({ type: 'configure', options: { extraRoots: next.extraRoots } })
-    return next
-  })
-  handle('data-info', () => ({ ...store.info(), databaseBytes: statSync(store.path).size }))
-  handle('reveal-data', () => reveal(store.path))
-  handle('reveal-transcript', (id) => reveal(session(id).sourcePath))
-  handle('claude-status', async (refresh?: boolean) => (await claudeConnection(refresh === true)).status)
-  handle('doc', (id) => store.doc(String(id)))
-  handle('estimate', (id) => ai.estimate(session(id)))
-  handle('generate-doc', (id, jobId) => void ai.document(session(id), String(jobId)))
-  handle('questions', (id) => store.questions(String(id)))
-  handle('ask', (id, question, jobId) => {
-    const text = String(question).trim()
-    if (!text) throw new Error('Type a question first.')
-    void ai.ask(session(id), text.slice(0, 8_000), String(jobId))
-  })
-  handle('clear-questions', (id) => store.clearQuestions(String(id)))
-  handle('cancel-ai', (jobId) => ai.cancel(String(jobId)))
-  handle('export', (id, format) => {
+    return folder ? handlers.updateSettings({ extraRoots: [...new Set([...store.settings().extraRoots, folder])] }) : null
+  },
+  getDataInfo: () => ({ ...store.info(), databaseBytes: statSync(store.path).size }),
+  revealData: () => reveal(store.path),
+  revealTranscript: (id) => reveal(session(id).sourcePath),
+  getClaudeStatus: async (refresh) => (await claudeConnection(refresh === true)).status,
+  getDoc: (id) => store.doc(id),
+  estimateAi: (id) => ai.estimate(session(id)),
+  generateDoc: (id, jobId) => void ai.document(session(id), jobId),
+  listQuestions: (id) => store.questions(id),
+  ask(id, question, jobId) {
+    if (!question.trim()) throw new Error('Type a question first.')
+    void ai.ask(session(id), question.trim().slice(0, 8_000), jobId)
+  },
+  cancelAi: (jobId) => ai.cancel(jobId),
+  exportSession(id, format) {
     const s = session(id)
     const json = format === 'json'
     return saveAs('Export session', exportName(s, json ? 'json' : 'md'), () => (json ? toJson(store, s) : toMarkdown(store, s)))
-  })
+  },
 
-  handle('chats', () => chats.list())
-  handle('provider-status', (agent) => providerStatus(agent))
-  handle('connect-provider', async (agent) => {
+  listChats: () => chats.list(),
+  providerStatus,
+  async connectProvider(agent) {
     const status = await connectProvider(agent)
-    if (status.state === 'ready') limits.refresh(true, store.settings().enabledProviders ?? [])
+    if (status.state === 'ready') limits.refresh(true, enabled() ?? [])
     return status
-  })
-  handle('provider-models', async (agent) => {
+  },
+  async providerModels(agent) {
     const models = await providerModels(agent)
-    const current = store.settings().providerModelsCache ?? {}
-    store.saveSettings({ providerModelsCache: { ...current, [agent]: models } })
+    store.saveSettings({ providerModelsCache: { ...store.settings().providerModelsCache, [agent]: models } })
     return models
-  })
-  handle('start-chat', async (path, prompt, images, options, agent = 'claude') => {
-    if (agent !== 'claude' && agent !== 'chatgpt' && agent !== 'antigravity') throw new Error('Unknown provider')
-    const folder = typeof path === 'string' ? resolve(path) : ''
-    const known = allProjects().some((p) => p.path === folder) || chosen.has(folder) || store.plan(folder) !== null
-    if (!known) throw new Error('Choose the folder first.')
-    if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new Error(`The folder ${folder} is not there any more.`)
+  },
+  async startChat(path, prompt, images, options, agent) {
+    agent ??= 'claude'
+    if (!AGENTS.includes(agent)) throw new Error('Unknown provider')
+    const folder = resolve(path)
+    if (!isKnown(folder) && store.plan(folder) === null) throw new Error('Choose the folder first.')
+    if (!isFolder(folder)) throw new Error(`The folder ${folder} is not there any more.`)
     const text = chatText(prompt)
     const attachments = chatImages(images, agent)
     const clean = chatOptions(options)
-    if (agent !== 'claude') {
-      const prev = store.settings().providerOptions ?? {}
-      store.saveSettings({ providerOptions: { ...prev, [agent]: clean } })
-    }
+    if (agent !== 'claude') rememberOptions(agent, clean)
     const native = agent === 'antigravity' ? await antigravity.prepare(folder) : undefined
     const id = chats.create({ cwd: folder, projectId: folder }, text, attachments, clean, agent, native)
     send('changed', [id])
     return id
-  })
-  handle('send-chat', async (id, prompt, images, options) => {
+  },
+  async sendChat(id, prompt, images, options) {
     const s = session(id)
     const place = chats.has(s.id) ? undefined : placeFor(s)
     if (elsewhere(s.id) === 'busy') throw new Error('Another app is working in this session. Wait until it is done there.')
     await chats.send(s.id, chatText(prompt), chatImages(images, s.agent), chatOptions(options), place, s.agent)
-  })
-  handle('answer-chat', (id, block, answer: ChatAnswer) => chats.answer(String(id), String(block), chatAnswer(answer)))
-  handle('stop-chat', (id) => chats.stop(String(id)))
-  handle('chat-options', (id, options) => {
+  },
+  answerChat: (id, block, answer) => chats.answer(id, block, chatAnswer(answer)),
+  stopChat: (id) => chats.stop(id),
+  setChatOptions(id, options) {
     const clean = chatOptions(options)
-    if (typeof id !== 'string') store.saveSettings({ chat: clean })
-    else {
-      const agent = session(id).agent
-      if (agent === 'claude') store.saveSettings({ chat: clean })
-      else {
-        const prev = store.settings().providerOptions ?? {}
-        store.saveSettings({ providerOptions: { ...prev, [agent]: clean } })
-      }
-      chats.setOptions(id, clean)
-    }
-  })
-  handle('chat-elsewhere', (id) => elsewhere(String(id)))
-  handle('choose-folder', async () => {
+    rememberOptions(id === null ? 'claude' : session(id).agent, clean)
+    if (id !== null) chats.setOptions(id, clean)
+  },
+  chatElsewhere: (id) => elsewhere(id),
+  async chooseFolder() {
     const folder = await chooseFolder({ title: 'Choose a project folder', message: 'Claude will work in this folder and can change the files in it.', create: true })
-    if (!folder) return null
-    chosen.add(resolve(folder))
-    return resolve(folder)
-  })
+    if (folder) chosen.add(resolve(folder))
+    return folder && resolve(folder)
+  },
 
-  handle('project-timeline', (id) => projectTimeline(store, project(id)))
-  handle('search-project', (id, query) => store.searchProject(String(id), String(query)))
-  handle('whats-new', (id, limit?: number) => projectNews(store, project(id), undefined, typeof limit === 'number' ? limit : undefined))
-  handle('sync-whats-new', (id, limit?: number) => syncProjectNews(store, project(id), undefined, typeof limit === 'number' ? limit : undefined))
-  handle('plan', (id) => store.plan(String(id)))
-  handle('plans', () => store.plans())
-  handle('save-plan', savePlan)
-  handle('create-draft-plan', (name) => {
-    const created = store.createDraftPlan('draft:' + randomUUID(), String(name ?? ''))
-    send('plan-changed', { projectId: created.projectId, doc: created.doc, updatedAt: created.updatedAt })
-    return created
-  })
-  handle('rename-plan-project', (id, name) => {
-    const clean = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim().slice(0, 120) : ''
-    if (!clean) throw new Error('Type a name first.')
-    const target = String(id)
-    store.rename('project', target, clean)
-    const doc = store.plan(target)
-    if (doc) send('plan-changed', { projectId: target, doc, updatedAt: Date.now() })
+  projectTimeline: (id) => projectTimeline(store, project(id)),
+  searchProject: (id, query) => store.searchProject(id, query),
+  getWhatsNew: (id, limit) => projectNews(store, project(id), limit ?? undefined),
+  syncWhatsNew: (id, limit) => syncProjectNews(store, project(id), limit ?? undefined),
+  getPlan: (id) => store.plan(id),
+  getPlans: () => store.plans(),
+  savePlan(id, doc, expected) {
+    if (!id || doc?.type !== 'doc' || !Array.isArray(doc.content)) throw new Error('That is not a plan.')
+    if (JSON.stringify(doc).length > PLAN_LIMIT) throw new Error('This plan is too long to save. Remove some of it.')
+    send('planChanged', { projectId: id, doc, updatedAt: store.savePlan(id, doc, expected) })
+  },
+  createDraftPlan(name) {
+    const { projectId, doc, updatedAt, ...rest } = store.createDraftPlan(`draft:${randomUUID()}`, name)
+    send('planChanged', { projectId, doc, updatedAt })
+    return { projectId, doc, updatedAt, ...rest }
+  },
+  renamePlanProject(id, name) {
+    store.rename('project', id, named(name))
+    const doc = store.plan(id)
+    if (doc) send('planChanged', { projectId: id, doc, updatedAt: Date.now() })
     send('changed', [])
-  })
-  handle('delete-draft-plan', (id) => {
-    const target = String(id)
-    if (!target.startsWith('draft:')) throw new Error('Only unmapped draft plans can be deleted here.')
-    store.deleteDraftPlan(target)
-    send('plan-changed', { projectId: target, removed: true })
-  })
-  handle('map-plan-project', (draftId, folderPath) => {
-    const folder = typeof folderPath === 'string' ? resolve(folderPath) : ''
-    if (!folder || !existsSync(folder) || !statSync(folder).isDirectory()) throw new Error('Choose an existing project folder.')
-    const allowed = allProjects().some((p) => p.path === folder) || chosen.has(folder)
-    if (!allowed) throw new Error('Choose the folder using the folder picker first.')
+  },
+  deleteDraftPlan(id) {
+    if (!id.startsWith('draft:')) throw new Error('Only unmapped draft plans can be deleted here.')
+    store.deleteDraftPlan(id)
+    send('planChanged', { projectId: id, removed: true })
+  },
+  mapPlanProject(draftId, path) {
+    const folder = resolve(path)
+    if (!isFolder(folder)) throw new Error('Choose an existing project folder.')
+    if (!isKnown(folder)) throw new Error('Choose the folder using the folder picker first.')
     chosen.add(folder)
-    const mapped = store.mapPlanProject(String(draftId), folder)
-    send('plan-changed', { projectId: String(draftId), removed: true })
-    send('plan-changed', { projectId: mapped.projectId, doc: mapped.doc, updatedAt: mapped.updatedAt })
+    const mapped = store.mapPlanProject(draftId, folder)
+    send('planChanged', { projectId: draftId, removed: true })
+    send('planChanged', { projectId: mapped.projectId, doc: mapped.doc, updatedAt: mapped.updatedAt })
     send('changed', [])
     return mapped
-  })
-  handle('story-setup', (id) => stories.setup(...withAll(id)))
-  handle('story-estimate', (id, options) => {
-    const clean = storyOptions(options)
-    return stories.estimate(allProjects().flatMap((p) => p.sessions).filter((s) => clean.sessionIds.includes(s.id)), clean)
-  })
-  handle('story-generate', (id, options, jobId) => void stories.generate(...withAll(id), storyOptions(options), String(jobId)))
-  handle('story', (id, storyId?: string) => stories.story(...withAll(id), typeof storyId === 'string' ? storyId : undefined))
-  handle('story-sources', (id, refs) => stories.sources(String(id), Array.isArray(refs) ? refs.filter(Number.isInteger) : []))
-  handle('story-save-section', (id, kind, index, before, after) => stories.saveSection(String(id), docKind(kind), Number(index), String(before), String(after)))
-  handle('story-undo', (id, kind) => void store.undoStoryDoc(String(id), docKind(kind)))
-  handle('story-rewrite-section', (id, kind, index, instruction, jobId) => void stories.rewriteSection(...projectOf(id), String(id), docKind(kind), Number(index), String(instruction).slice(0, 8_000), String(jobId)))
-  handle('story-interview', (id, jobId) => void stories.writeInterview(...projectOf(id), String(id), String(jobId)))
-  handle('story-dismiss-check', (id, checkId) => stories.dismissCheck(String(id), String(checkId)))
-  handle('story-delete', (id) => store.deleteStory(String(id)))
-  handle('story-export', (id, options: StoryExport) => {
+  },
+
+  storySetup: (id) => stories.setup(...withAll(id)),
+  estimateStory: (_id, options) => stories.estimate(allProjects().flatMap((p) => p.sessions).filter((s) => options.sessionIds.includes(s.id)), storyOptions(options)),
+  generateStory: (id, options, jobId) => void stories.generate(...withAll(id), storyOptions(options), jobId),
+  getStory: (id, storyId) => stories.story(...withAll(id), storyId ?? undefined),
+  getStorySources: (id, refs) => stories.sources(id, refs),
+  saveStorySection: (id, kind, index, before, after) => stories.saveSection(id, docKind(kind), index, before, after),
+  undoStoryDoc: (id, kind) => void store.undoStoryDoc(id, docKind(kind)),
+  rewriteStorySection: (id, kind, index, instruction, jobId) => void stories.rewriteSection(...projectOf(id), id, docKind(kind), index, instruction.slice(0, 8_000), jobId),
+  writeInterviewNotes: (id, jobId) => void stories.writeInterview(...projectOf(id), id, jobId),
+  dismissStoryCheck: (id, checkId) => stories.dismissCheck(id, checkId),
+  deleteStory: (id) => store.deleteStory(id),
+  exportStory(id, options: StoryExport) {
     const [owner, all] = projectOf(id)
-    const story = stories.story(owner, all, String(id))
-    if (!story) throw new Error('That story is not in Buildlog any more.')
-    const clean: StoryExport = { doc: options.doc === 'all' ? 'all' : docKind(options.doc), format: options.format === 'json' ? 'json' : 'markdown', sources: options.sources === true }
-    return saveAs('Export story', storyFileName(owner.name, clean), () => (clean.format === 'json' ? storyJson(store, story, owner.name) : storyMarkdown(store, story, clean)))
-  })
+    const story = stories.story(owner, all, id)
+    if (!story) throw gone('story')
+    if (options.doc !== 'all') docKind(options.doc)
+    return saveAs('Export story', storyFileName(owner.name, options), () => (options.format === 'json' ? storyJson(store, story, owner.name) : storyMarkdown(store, story, options)))
+  },
 }
 
 /* ------------------------------------------------------------------ chat */
 
-const chatOptions = (options: any): ChatOptions => ({
-  mode: CHAT_MODES.includes(options?.mode) ? options.mode : 'auto',
-  model: validModel(options?.model) ? options.model : 'opus',
-  ...(validEffort(options?.effort) && { effort: options.effort }),
+const chatOptions = ({ mode, model, effort }: ChatOptions): ChatOptions => ({
+  mode: CHAT_MODES.includes(mode) ? mode : 'auto', model: validModel(model) ? model : 'opus', ...(validEffort(effort) && { effort }),
 })
-function chatText(text: unknown): string {
-  const clean = String(text ?? '').trim()
+function chatText(text: string): string {
+  const clean = text.trim()
   if (!clean) throw new Error('Type a message first.')
   if (clean.length > 400_000) throw new Error('This message is too long to send.')
   return clean
 }
-function chatImages(images: unknown, agent: AgentId): ChatImage[] {
-  if (agent !== 'claude' && Array.isArray(images) && images.length) throw new Error('Images can only be sent to Claude.')
-  if (!Array.isArray(images)) return []
+function chatImages(images: ChatImage[], agent: AgentId): ChatImage[] {
+  if (agent !== 'claude' && images.length) throw new Error('Images can only be sent to Claude.')
   if (images.length > IMAGE_COUNT) throw new Error(`Attach up to ${IMAGE_COUNT} images at a time.`)
-  return images.map((image) => {
-    if (!IMAGE_TYPES.includes(image?.mediaType) || typeof image?.data !== 'string' || !/^[A-Za-z0-9+/]+=*$/.test(image.data)) throw new Error('One of the images could not be read.')
-    if (image.data.length * 0.75 > IMAGE_LIMIT) throw new Error(`${image.name ?? 'An image'} is larger than 5 MB.`)
-    return { name: String(image.name ?? 'Image').slice(0, 200), mediaType: image.mediaType, data: image.data }
+  return images.map(({ name, mediaType, data }) => {
+    if (!IMAGE_TYPES.includes(mediaType) || !/^[A-Za-z0-9+/]+=*$/.test(data)) throw new Error('One of the images could not be read.')
+    if (data.length * 0.75 > IMAGE_LIMIT) throw new Error(`${name} is larger than 5 MB.`)
+    return { name: name.slice(0, 200), mediaType, data }
   })
 }
-function chatAnswer(answer: any): ChatAnswer {
-  if (answer?.kind === 'allow') return { kind: 'allow', remember: answer.remember === true }
-  if (answer?.kind === 'answers' && answer.answers && typeof answer.answers === 'object') return { kind: 'answers', answers: Object.fromEntries(Object.entries(answer.answers).map(([q, a]) => [String(q), String(a).slice(0, 8_000)])) }
-  if (answer?.kind === 'plan') return { kind: 'plan', approve: answer.approve === true, mode: CHAT_MODES.includes(answer.mode) ? answer.mode : undefined, feedback: typeof answer.feedback === 'string' ? answer.feedback.slice(0, 8_000) : undefined }
+/** Anything that is not clearly a yes is a no. */
+function chatAnswer(answer: ChatAnswer): ChatAnswer {
+  if (answer.kind === 'allow') return { kind: 'allow', remember: answer.remember === true }
+  if (answer.kind === 'answers') return { kind: 'answers', answers: Object.fromEntries(Object.entries(answer.answers).map(([q, a]) => [q, a.slice(0, 8_000)])) }
+  if (answer.kind === 'plan') return { kind: 'plan', approve: answer.approve === true, mode: CHAT_MODES.find((mode) => mode === answer.mode), feedback: answer.feedback?.slice(0, 8_000) }
   return { kind: 'deny' }
 }
 
 /** Which other app, if any, has the session open. Buildlog's own Claude processes do not count. */
-function elsewhere(id: string): 'busy' | 'idle' | null {
-  const open = findOpenSessions(roots()).get(id)
-  if (!open || chats.pids().has(open.pid)) return null
-  return open.busy ? 'busy' : 'idle'
+function elsewhere(id: string): Elsewhere {
+  const found = findOpenSessions(roots()).get(id)
+  return !found || chats.pids().has(found.pid) ? null : found.busy ? 'busy' : 'idle'
 }
 
 /** Where Claude has to start to continue a saved session. */
@@ -442,14 +415,13 @@ const look = (theme: Theme): Look => ({
 })
 
 function updateMenuLimits() {
-  const limits = store.providerLimits()
-  showLimits(Object.fromEntries((store.settings().enabledProviders ?? []).map(id => [id, limits[id] ?? null])))
+  const known = store.providerLimits()
+  showLimits(Object.fromEntries((enabled() ?? []).map((id) => [id, known[id]])))
 }
 
 function learnLimits(next: ProviderLimits): void {
   store.saveProviderLimits(next)
-  send('provider-limits', next)
-  if (next.claude) send('plan-limits', next.claude)
+  send('providerLimits', next)
   updateMenuLimits()
 }
 
@@ -457,10 +429,10 @@ function learnLimits(next: ProviderLimits): void {
 const LIMITS_EVERY = 5 * 60_000
 function keepLimitsFresh(alive: () => boolean): void {
   updateMenuLimits()
-  onRefreshLimits(() => limits.refresh(true, store.settings().enabledProviders ?? []))
+  onRefreshLimits(() => limits.refresh(true, enabled() ?? []))
   const tick = () => {
     if (!alive()) return
-    limits.refresh(false, store.settings().enabledProviders ?? [])
+    limits.refresh(false, enabled() ?? [])
     setTimeout(tick, LIMITS_EVERY)
   }
   tick()
@@ -470,15 +442,15 @@ async function start(): Promise<void> {
   const data = dataDir()
   mkdirSync(data, { recursive: true })
   store = new Store(join(data, 'buildlog.db'))
-  ai = new AiJobs(store, join(data, 'claude-workdir'), (event: AiEvent) => send('ai-event', event))
   // An empty folder, so no project's settings are in view.
   const idle = join(data, 'claude-workdir')
+  ai = new AiJobs(store, idle, (event) => send('aiEvent', event))
   mkdirSync(idle, { recursive: true })
-  let open = true
-  limits = new LimitReader(idle, (next) => open && learnLimits(next))
+  let running = true
+  limits = new LimitReader(idle, (next) => running && learnLimits(next))
   stories = new StoryJobs(store, ai, () => roots().filter((r) => r.exists).map((r) => r.path))
   chats = new ChatManager({ antigravity, chatgpt: new CodexAgent(store), claude: new ClaudeAgent(claudeForChat) }, (event) => {
-    send('chat-event', event)
+    send('chatEvent', event)
     if (event.type === 'chat' || event.type === 'status') send('changed', [event.type === 'chat' ? event.chat.sessionId : event.sessionId])
   }, {
     models: (models) => void (models.length && store.saveSettings({ chatModels: models })),
@@ -486,17 +458,17 @@ async function start(): Promise<void> {
     window: (model, size) => store.saveWindow(model, size),
     stored: (id, since) => store.hasReply(id, since),
   })
-  registerIpc()
+  answerWith(handlers)
   // Quitting ends Claude's work mid-way, so the window asks first when there is any.
   onQuit(() => chats.busy(), () => {
     chats.closeAll()
     ai.cancelAll()
     post({ type: 'stop' })
-    open = false
+    running = false
     store.close()
   })
   openWindow(look(store.settings().theme))
-  keepLimitsFresh(() => open)
+  keepLimitsFresh(() => running)
   startWorker()
   // Ask Claude Code itself where it keeps its data, in case CLAUDE_CONFIG_DIR is only set in the shell.
   const { configDir } = await claudeConnection()

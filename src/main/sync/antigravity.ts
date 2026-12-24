@@ -3,13 +3,14 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Activity, ActivityKind, FileChange, Outcome } from '@shared/types'
+import { keep, stamp } from '../keep'
 import { priceReply } from '../pricing'
 import { NO_TOKENS, addTokens, type TokenUse } from '@shared/usage'
 import { classifyCommand, describeResult, hasLastingEffect, isRoutine, isTemporaryPath } from '../transcript/commands'
-import { fromNewFile, fromReplacement, type PatchInfo } from '../transcript/patch'
-import { emptyState, type RawEntry, type SessionMeta } from '../transcript/parser'
+import { fromContents, fromNewFile, joinPatches, type PatchInfo } from '../transcript/patch'
+import { emptyState, newEntry, type RawEntry, type SessionMeta } from '../transcript/parser'
 import { readLines } from '../transcript/reader'
-import type { Root } from './discover'
+import { Seen, type Root } from './discover'
 
 /**
  * Antigravity, Google's coding agent, keeps each conversation as a readable transcript:
@@ -41,7 +42,18 @@ function isDir(path: string): boolean {
   }
 }
 
-export function findConversations(roots: Root[]): Conversation[] {
+function conversationIn(dir: string, id: string, root: string): Conversation | null {
+  for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
+    const path = join(dir, '.system_generated', 'logs', name)
+    try {
+      const { size, mtimeMs } = statSync(path)
+      if (size) return { id, path, root, size, mtimeMs }
+    } catch { /* not there */ }
+  }
+  return null
+}
+
+export function findConversations(roots: Root[], seen = new Seen()): Conversation[] {
   const found = new Map<string, Conversation>()
   for (const root of roots) {
     if (!root.exists) continue
@@ -51,17 +63,10 @@ export function findConversations(roots: Root[]): Conversation[] {
     } catch { /* gone */ }
     for (const id of names) {
       if (!ID.test(id)) continue
-      const logs = join(root.path, 'brain', id, '.system_generated', 'logs')
-      for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
-        const path = join(logs, name)
-        try {
-          const { size, mtimeMs } = statSync(path)
-          if (!size) continue
-          const known = found.get(id)
-          if (!known || known.mtimeMs < mtimeMs) found.set(id, { id, path, root: root.path, size, mtimeMs })
-          break
-        } catch { /* not there */ }
-      }
+      const dir = join(root.path, 'brain', id)
+      const file = seen.of(dir, () => conversationIn(dir, id, root.path))
+      const known = found.get(id)
+      if (file && (!known || known.mtimeMs < file.mtimeMs)) found.set(id, file)
     }
   }
   return [...found.values()]
@@ -75,6 +80,14 @@ export interface ConversationInfo {
 
 /** Titles, folders and which conversation started which, from Antigravity's own list. Opened so that it can never be written to. */
 export function readConversationList(root: string): Map<string, ConversationInfo> {
+  const from = stamp(join(root, 'conversation_summaries.db'))
+  let kept = lists.get(root)
+  if (!kept) lists.set(root, (kept = keep()))
+  return kept(from, () => (from ? openConversationList(root) : new Map()))
+}
+const lists = new Map<string, ReturnType<typeof keep<Map<string, ConversationInfo>>>>()
+
+function openConversationList(root: string): Map<string, ConversationInfo> {
   const out = new Map<string, ConversationInfo>()
   let db: DatabaseSync | null = null
   try {
@@ -100,7 +113,7 @@ function folderOf(uris: string): string | null {
 
 type Json = Record<string, any>
 
-export interface ParsedConversation {
+interface ParsedConversation {
   entries: RawEntry[]
   meta: SessionMeta
   /** Started by another conversation, not by you. */
@@ -136,18 +149,11 @@ const fileOf = (args: Json): string => String(args.TargetFile ?? args.AbsolutePa
 function edit(name: string, args: Json): (PatchInfo & { kind: FileChange['kind'] }) | null {
   if (typeof args.Content === 'string' || typeof args.CodeContent === 'string') {
     const content = String(args.Content ?? args.CodeContent)
-    return { kind: args.Overwrite ? 'modified' : 'created', ...(args.Overwrite ? fromReplacement('', content) : fromNewFile(content)) }
+    return { kind: args.Overwrite ? 'modified' : 'created', ...(args.Overwrite ? fromContents('', content) : fromNewFile(content)) }
   }
   const chunks: Json[] = Array.isArray(args.ReplacementChunks) ? args.ReplacementChunks : typeof args.TargetContent === 'string' ? [args] : []
   if (!chunks.length) return /delete|remove/i.test(name) ? { kind: 'deleted', patch: null, additions: 0, deletions: 0, truncated: false } : null
-  const parts = chunks.map((c) => fromReplacement(String(c.TargetContent ?? ''), String(c.ReplacementContent ?? '')))
-  return {
-    kind: 'modified',
-    patch: parts.map((p) => p.patch).filter(Boolean).join('\n') || null,
-    additions: parts.reduce((n, p) => n + p.additions, 0),
-    deletions: parts.reduce((n, p) => n + p.deletions, 0),
-    truncated: parts.some((p) => p.truncated),
-  }
+  return { kind: 'modified', ...joinPatches(chunks.map((c) => fromContents(String(c.TargetContent ?? ''), String(c.ReplacementContent ?? '')))) }
 }
 
 function describe(name: string, args: Json): { kind: ActivityKind; title: string } {
@@ -176,12 +182,8 @@ export function parseConversation(id: string, text: string | Iterable<string>): 
   let counter = 0
 
   const open = (ts: number, prompt: string, images: number): RawEntry => {
-    const made: RawEntry = {
-      id: `${id}:${entries.length + 1}`, seq: entries.length + 1, kind: 'prompt', ts, endTs: ts, prompt, images, queued: false, rewound: false, interrupted: false,
-      failure: null, finished: false, replies: 0, cwd: null, texts: [], recap: null, files: [], activities: [], decisions: [], tokens: NO_TOKENS, agents: {},
-    }
-    entries.push(made)
-    return made
+    entries.push(newEntry({ id: `${id}:${entries.length + 1}`, seq: entries.length + 1, ts, prompt, images }))
+    return entries.at(-1)!
   }
 
   for (const line of typeof text === 'string' ? text.split('\n') : text) {

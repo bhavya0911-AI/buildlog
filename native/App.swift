@@ -19,12 +19,8 @@ struct Look {
     if let p = o["lights"] as? [String: Double] { lights = CGPoint(x: p["x"] ?? 16, y: p["y"] ?? 18) }
   }
   var appearance: NSAppearance? { base == "dark" ? NSAppearance(named: .darkAqua) : base == "light" ? NSAppearance(named: .aqua) : nil }
-  static func color(_ hex: String) -> NSColor {
-    let n = Int(hex.dropFirst(), radix: 16) ?? 0xffffff
-    return NSColor(srgbRed: CGFloat(n >> 16 & 255) / 255, green: CGFloat(n >> 8 & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1)
-  }
   var color: NSColor {
-    let (light, dark) = (Look.color(light), Look.color(dark))
+    let (light, dark) = (rgb(light), rgb(dark))
     return NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light }
   }
 }

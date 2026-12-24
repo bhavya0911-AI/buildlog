@@ -1,3 +1,4 @@
+import { errorText } from '@shared/error'
 import { Store } from '../db'
 import { SyncEngine, type EngineOptions } from './engine'
 
@@ -10,7 +11,7 @@ export type WorkerRequest =
 // This file runs in an engine of its own, so reading a long transcript never holds up the window.
 const scope = globalThis as unknown as { __host: { post(message: string): void }; __message: (message: string) => void }
 const tell = (message: unknown) => scope.__host.post(JSON.stringify(message))
-const failed = (error: unknown) => tell({ type: 'failed', message: error instanceof Error ? error.message : String(error) })
+const failed = (error: unknown) => tell({ type: 'failed', message: errorText(error) })
 
 let store: Store
 let engine: SyncEngine

@@ -1,30 +1,26 @@
-import { spawn, type ChildProcess } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import type { ChatAnswer, ChatAsk, ChatMode, ChatModel, ChatOptions, ChatQuestion } from '@shared/chat'
 import { readLimits, readTokens, windowFor, type ContextUse } from '@shared/usage'
+import { jsonProcess, sendJson } from '../process'
 import type { Agent, AgentEvent, AgentRun, AgentStart } from './agent'
 import { finishStep, isQuiet, shortPath, stepFor } from './steps'
 
 type Json = Record<string, any>
 
 /** Claude Code's names for the modes. */
-export const MODE_FLAGS: Record<ChatMode, string> = { ask: 'default', edits: 'acceptEdits', plan: 'plan', auto: 'auto' }
+const MODE_FLAGS: Record<ChatMode, string> = { ask: 'default', edits: 'acceptEdits', plan: 'plan', auto: 'auto' }
 const MODE_NAMES: Record<string, string> = { default: 'Ask first', acceptEdits: 'Accept edits', plan: 'Plan', auto: 'Auto' }
 
 /** Without these the chat cannot work, so an older Claude Code is asked to update. */
-export const CHAT_FLAGS = ['--input-format', '--session-id', '--resume', '--fork-session', '--replay-user-messages', '--permission-mode', '--model']
+export const CHAT_FLAGS = ['--input-format', '--session-id', '--resume', '--replay-user-messages', '--permission-mode', '--model']
 
 /**
  * The installed Claude Code, signed in by you, with your own settings, tools and hooks. Sessions are saved where
  * Claude Code always saves them, so they also show up in its own apps.
  */
 export function chatArgs(start: AgentStart): string[] {
-  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages',
-    '--permission-prompt-tool', 'stdio', '--permission-mode', MODE_FLAGS[start.options.mode], '--model', start.options.model]
-  if (start.resume) args.push('--resume', start.resume)
-  if (start.resume && start.fork) args.push('--fork-session')
-  if (!start.resume || start.fork) args.push('--session-id', start.sessionId)
-  return args
+  return ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages',
+    '--permission-prompt-tool', 'stdio', '--permission-mode', MODE_FLAGS[start.options.mode], '--model', start.options.model, start.resume ? '--resume' : '--session-id', start.sessionId]
 }
 
 export class ClaudeAgent implements Agent {
@@ -51,9 +47,7 @@ const QUIT_AFTER = 5_000
 const STOP_AFTER = 8_000
 
 class ClaudeRun implements AgentRun {
-  private readonly child: ChildProcess
-  private carry = ''
-  private stderr = ''
+  private readonly child: ReturnType<typeof jsonProcess>
   private requests = 0
   private options: ChatOptions
   private stopping: NodeJS.Timeout | null = null
@@ -82,28 +76,28 @@ class ClaudeRun implements AgentRun {
         return start.cwd
       }
     })()
-    this.child = spawn(binary, chatArgs(start), { cwd: start.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(binary) })
-    this.child.stdout!.setEncoding('utf8').on('data', (chunk: string) => this.read(chunk))
-    this.child.stderr!.setEncoding('utf8').on('data', (chunk: string) => (this.stderr = (this.stderr + chunk).slice(-4_000)))
-    this.child.stdin!.on('error', () => { /* it ended; the exit says why */ })
-    this.child.on('error', (error) => this.emit({ type: 'exit', error: error.message }))
-    this.child.on('close', (code) => {
+    this.child = jsonProcess(binary, chatArgs(start), start.cwd, (event) => this.handle(event), (said, code) => {
       if (this.stopping) clearTimeout(this.stopping)
-      const problem = this.closing || code === 0 ? null : this.stderr.trim().split('\n').at(-1) || `Claude Code ended unexpectedly (code ${code}).`
+      const problem = this.closing || code === 0 ? null : said.split('\n').at(-1) || `Claude Code ended unexpectedly (code ${code}).`
       if (this.inTurn) this.emit({ type: 'done', outcome: this.stopping || this.closing ? 'stopped' : 'failed', error: problem, text: null })
       this.emit({ type: 'exit', error: problem })
-    })
-    this.write({ type: 'control_request', request_id: this.nextId(), request: { subtype: 'initialize' } })
+    }, env)
+    this.control({ subtype: 'initialize' })
   }
 
   get pid(): number | null {
     return this.child.pid ?? null
   }
 
-  private nextId = () => `buildlog-${++this.requests}`
-
   private write(message: Json): void {
-    if (this.child.stdin?.writable) this.child.stdin.write(`${JSON.stringify(message)}\n`)
+    if (this.child.stdin.writable) sendJson(this.child, message)
+  }
+
+  /** Asks Claude Code itself for something. It is not a message to Claude. */
+  private control(request: Json): string {
+    const id = `buildlog-${++this.requests}`
+    this.write({ type: 'control_request', request_id: id, request })
+    return id
   }
 
   send(id: string, prompt: string, images: { mediaType: string; data: string }[]): void {
@@ -115,20 +109,20 @@ class ClaudeRun implements AgentRun {
 
   stop(): void {
     if (!this.inTurn || this.stopping) return
-    this.write({ type: 'control_request', request_id: this.nextId(), request: { subtype: 'interrupt' } })
+    this.control({ subtype: 'interrupt' })
     // A stuck process does not answer. Then it is ended, and the session continues next time.
     this.stopping = setTimeout(() => this.child.kill('SIGTERM'), STOP_AFTER)
   }
 
   setOptions(options: ChatOptions): void {
-    if (options.mode !== this.options.mode) this.write({ type: 'control_request', request_id: this.nextId(), request: { subtype: 'set_permission_mode', mode: MODE_FLAGS[options.mode] } })
-    if (options.model !== this.options.model) this.write({ type: 'control_request', request_id: this.nextId(), request: { subtype: 'set_model', model: options.model } })
+    if (options.mode !== this.options.mode) this.control({ subtype: 'set_permission_mode', mode: MODE_FLAGS[options.mode] })
+    if (options.model !== this.options.model) this.control({ subtype: 'set_model', model: options.model })
     this.options = options
   }
 
   close(): void {
     this.closing = true
-    this.child.stdin?.end()
+    this.child.stdin.end()
     setTimeout(() => this.child.exitCode === null && this.child.kill('SIGTERM'), QUIT_AFTER).unref()
   }
 
@@ -154,24 +148,6 @@ class ClaudeRun implements AgentRun {
       response = deny('The user said no to this. Do not try it another way; ask what they want instead.')
     }
     this.write({ type: 'control_response', response: { subtype: 'success', request_id: key, response } })
-  }
-
-  private read(chunk: string): void {
-    this.carry += chunk
-    const lines = this.carry.split('\n')
-    this.carry = lines.pop()!
-    for (const line of lines) {
-      if (!line.trim()) continue
-      let event: Json
-      try {
-        event = JSON.parse(line)
-      } catch {
-        continue
-      }
-      try {
-        this.handle(event)
-      } catch { /* one odd event should not end the chat */ }
-    }
   }
 
   private turnStarted(): void {
@@ -277,12 +253,6 @@ class ClaudeRun implements AgentRun {
     this.emit({ type: 'context', model, context: this.context })
   }
 
-  /** Claude Code works this out itself. It is not a message to Claude. */
-  private askContext(): void {
-    this.asking = this.nextId()
-    this.write({ type: 'control_request', request_id: this.asking, request: { subtype: 'get_context_usage' } })
-  }
-
   private contextAnswer(answer: Json | undefined): void {
     // Older versions do not know the question. What each reply said is still shown.
     if (typeof answer?.totalTokens !== 'number' || typeof answer.maxTokens !== 'number' || !answer.maxTokens) return
@@ -335,7 +305,7 @@ class ClaudeRun implements AgentRun {
     const error = failed ? (said ?? (Array.isArray(event.errors) && event.errors.length ? event.errors.join(' ') : 'Claude could not finish this.')) : null
     // Commands such as /cost answer only here.
     this.emit({ type: 'done', outcome: stopped ? 'stopped' : failed ? 'failed' : 'done', error: this.wroteText ? null : error, text: !failed && !this.wroteText ? said : null })
-    if (!this.closing) this.askContext()
+    if (!this.closing) this.asking = this.control({ subtype: 'get_context_usage' })
   }
 }
 

@@ -1,7 +1,7 @@
 import { useEnabledProviders } from '@/components/providers'
 import { useState } from 'react'
+import { Choice } from '@/components/pieces'
 import type { T3Summary } from '@shared/usage'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { fullDate, tokenCount, whole } from '@/lib/format'
 import { lastDays, lastHours, usageTotals } from '@/lib/usage'
 import { Days } from './usage-days'
@@ -11,17 +11,21 @@ const providerName = (name: string) => ({ codex: 'ChatGPT (Codex)', antigravity:
 const dollars = (n: number | null) => n === null ? '—' : n.toLocaleString('en-US', { style: 'currency', currency: 'USD' })
 const localDay = (s: string) => new Date(s + 'T00:00:00').getTime()
 
+const SPANS = [1, 7, 30, 90]
+
 export function T3Overview({ summary }: { summary: T3Summary }) {
   const enabled = useEnabledProviders()
   const visible = (row: { provider: string }) => enabled.some(id => row.provider === id || (id === 'chatgpt' && row.provider === 'codex'))
   const [picked, setPicked] = useState('all')
-  const [span, setSpan] = useState('full')
+  const [pickedSpan, setSpan] = useState<number | null>(null)
   const providers = [...new Set(summary.buckets.filter(visible).map((b) => b.provider))].sort()
   const provider = providers.includes(picked) ? picked : 'all'
   const end = localDay(summary.until)
   const length = 1 + Math.round((end - localDay(summary.since)) / 86_400_000)
-  const hourly = span === '1' || (span === 'full' && length === 1)
-  const days = hourly ? lastHours(end) : lastDays(span === 'full' ? length : Math.min(length, Number(span)), end)
+  // Starts with all there is.
+  const span = pickedSpan ?? SPANS.find((n) => n >= length) ?? length
+  const hourly = span === 1
+  const days = hourly ? lastHours(end) : lastDays(span, end)
   const from = hourly ? end : days[0]!
   const buckets = summary.buckets.filter(visible).filter((b) => (provider === 'all' || provider === b.provider) && localDay(b.day) >= from && localDay(b.day) <= end)
   const totals = usageTotals(buckets)
@@ -51,16 +55,10 @@ export function T3Overview({ summary }: { summary: T3Summary }) {
     <div className="scroll-area min-h-0 flex-1 border-t">
       <div className="max-w-5xl space-y-6 px-5 pt-5 pb-12 md:px-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <ToggleGroup aria-label="T3 provider" variant="outline" size="sm" spacing={0} value={[provider]} onValueChange={(v) => v[0] && setPicked(String(v[0]))}>
-            <ToggleGroupItem value="all">All providers</ToggleGroupItem>
-            {providers.map((id) => <ToggleGroupItem key={id} value={id}>{providerName(id)}</ToggleGroupItem>)}
-          </ToggleGroup>
-          <ToggleGroup aria-label="T3 period" variant="outline" size="sm" spacing={0} value={[span === 'full' && [1,7,30,90].includes(length) ? String(length) : span]} onValueChange={(v) => v[0] && setSpan(String(v[0]))}>
-            {[1, 7, 30, 90].map((n) => <ToggleGroupItem key={n} value={String(n)}>{n === 1 ? 'Last day' : n + ' days'}</ToggleGroupItem>)}
-            {![1,7,30,90].includes(length) && <ToggleGroupItem value="full">{length} days</ToggleGroupItem>}
-          </ToggleGroup>
+          <Choice label="T3 provider" value={provider} onChange={setPicked} options={[['all', 'All providers'], ...providers.map((id) => [id, providerName(id)] as const)]} />
+          <Choice label="T3 period" value={String(span)} onChange={(n) => setSpan(Number(n))} options={[...SPANS, ...(length > SPANS.at(-1)! ? [length] : [])].map((n) => [String(n), n === 1 ? 'Last day' : `${n} days`] as const)} />
         </div>
-        <div className="text-xs text-muted-foreground">{new Date(from).toLocaleDateString()} – {new Date(end).toLocaleDateString()} {Number(span) > length && `· Only ${length} ${length === 1 ? 'day' : 'days'} available`} · {summary.zone} · T3 snapshot from {fullDate(summary.at)}</div>
+        <div className="text-xs text-muted-foreground">{new Date(from).toLocaleDateString()} – {new Date(end).toLocaleDateString()} {span > length && `· Only ${length} ${length === 1 ? 'day' : 'days'} available`} · {summary.zone} · T3 snapshot from {fullDate(summary.at)}</div>
         <div className="grid gap-x-12 gap-y-6 lg:grid-cols-[minmax(0,1fr)_17rem]">
         <div className="grid grid-cols-2 content-start gap-4">
           {metrics.map(([label, value]) => <div key={label}><h2 className="text-sm text-muted-foreground">{label}</h2><p className="mt-1 text-xl font-semibold tabular-nums">{value}</p></div>)}
@@ -82,7 +80,7 @@ export function T3Overview({ summary }: { summary: T3Summary }) {
           </tr>)}</tbody>
         </table>
         <p className="text-xs leading-relaxed text-muted-foreground">
-          {totals.partial && 'Some records have no price. '}Estimates use T3 Code’s saved prices. Thinking is included in output. This snapshot can include usage from deleted threads and helpers. Open Usage in T3 Code to refresh its snapshot. Choose Sessions for project and thread totals.
+          {totals.partial && 'Some records have no price. '}Estimates use T3 Code’s saved prices. {summary.countedBefore && `Days before ${new Date(localDay(summary.countedBefore)).toLocaleDateString()} are not in its snapshot, so they are added up from its usage records at Buildlog’s prices. `}Thinking is included in output. This snapshot can include usage from deleted threads and helpers. Open Usage in T3 Code to refresh its snapshot. Choose Sessions for project and thread totals.
         </p>
       </div>
     </div>

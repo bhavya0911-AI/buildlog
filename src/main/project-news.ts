@@ -1,8 +1,8 @@
-import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { errorText } from '@shared/error'
 import type { ChangeKind, GitCommitNews, ProjectNews, ProjectSummary, PullRequestNews } from '@shared/types'
-import { cleanEnv } from './ai/claude-cli'
 import type { Store } from './db'
+import { run } from './process'
 import { whatsNew } from './whats-new'
 
 const DEFAULT_LIMIT = 120
@@ -13,390 +13,158 @@ const LOG_FORMAT = '%x1e%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%b%x1d'
 const PR_FIELDS = 'number,title,body,state,isDraft,url,author,headRefName,baseRefName,createdAt,updatedAt,mergedAt,mergeCommit,additions,deletions,changedFiles,commits'
 const DEFAULT_BRANCHES = new Set(['main', 'master', 'develop'])
 
-export interface NewsRunners {
-  exec?: (file: string, args: string[], cwd: string, timeoutMs?: number) => Promise<string>
+type Exec = (file: string, args: string[], cwd: string, timeout: number) => Promise<string>
+
+const command: Exec = async (file, args, cwd, timeout) => {
+  const { ok, missing, stdout, stderr, error } = await run(file, args, timeout, cwd)
+  if (!ok) throw Object.assign(new Error(stderr.trim() || error || `${file} exited with an error`), missing && { code: 'ENOENT' })
+  return stdout
 }
 
-function runCommand(file: string, args: string[], cwd: string, timeout = 8_000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(file, args, { cwd, env: cleanEnv(), timeout, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error) {
-        const err = error as NodeJS.ErrnoException
-        const detail = (stderr || error.message || '').trim()
-        const wrapped = new Error(detail || `${file} exited with an error`) as NodeJS.ErrnoException
-        wrapped.code = err.code
-        return reject(wrapped)
-      }
-      resolve(stdout)
-    })
-  })
+export function classifyChangeKind(title: string, files: string[] = []): ChangeKind {
+  const lower = title.trim().toLowerCase()
+  if (/^(?:fix|bugfix|hotfix|revert|patch)(?:\([^)]+\))?[:!\s]|\b(?:fix(?:es|ed)?|bug|crash(?:es|ed)?|broken|regression|prevent(?:s|ed)?|nested transaction)\b/.test(lower)) return 'fixed'
+  if (/^(?:remove|drop|delete|deprecate|prune|strip)(?:\([^)]+\))?[:!\s]/.test(lower)) return 'removed'
+  const looks = /^(?:style|design|ui|ux|theme)(?:\([^)]+\))?[:!\s]|\b(?:dark mode|light mode|theme(?:d|s)?|colou?r(?:s|ing)?|limit rings?|widget styling|layout|css|restyle)\b/
+  return looks.test(lower) || (files.length > 0 && files.every((f) => /\.(?:css|svg|png|woff2?)$/i.test(f))) ? 'design' : 'new'
 }
 
-export function classifyChangeKind(title: string, _body = '', files: string[] = []): ChangeKind {
-  const headline = title.trim()
-  const lower = headline.toLowerCase()
-  if (/^(?:fix|bugfix|hotfix|revert|patch)(?:\([^)]+\))?[:!\s]/i.test(lower) || /\b(?:fix(?:es|ed)?|bug|crash(?:es|ed)?|broken|regression|prevent(?:s|ed)?|nested transaction)\b/.test(lower)) {
-    return 'fixed'
-  }
-  if (/^(?:remove|drop|delete|deprecate|prune|strip)(?:\([^)]+\))?[:!\s]/i.test(lower)) {
-    return 'removed'
-  }
-  if (
-    /^(?:style|design|ui|ux|theme)(?:\([^)]+\))?[:!\s]/i.test(lower)
-    || /\b(?:dark mode|light mode|theme(?:d|s)?|colou?r(?:s|ing)?|limit rings?|widget styling|layout|css|restyle)\b/.test(lower)
-    || (files.length > 0 && files.every((f) => /\.(?:css|svg|png|woff2?)$/i.test(f)))
-  ) {
-    return 'design'
-  }
-  return 'new'
-}
+const extractPrNumbers = (text: string): number[] => [...new Set([...text.matchAll(/(?:\(#|pull request #|pr #|merge #)(\d{1,6})\b/gi)].map((m) => Number(m[1])))].filter((n) => n > 0)
 
-function extractPrNumbers(text: string): number[] {
-  const nums = new Set<number>()
-  for (const m of text.matchAll(/(?:\(#|pull request #|pr #|merge #)(\d{1,6})\b/gi)) {
-    const n = Number(m[1])
-    if (Number.isInteger(n) && n > 0) nums.add(n)
-  }
-  return [...nums]
-}
+const UNLINKED = { sessionId: null, sessionTitle: null, entryId: null }
 
 /** Parses `git log --format=<LOG_FORMAT> --numstat` output into structured commits, newest first. */
 export function parseGitLog(raw: string): GitCommitNews[] {
-  const commits: GitCommitNews[] = []
-  for (const record of raw.split('\x1e')) {
-    const trimmed = record.trim()
-    if (!trimmed) continue
-    const endHeader = trimmed.indexOf('\x1d')
-    if (endHeader === -1) continue
-    const header = trimmed.slice(0, endHeader)
-    const statBlock = trimmed.slice(endHeader + 1)
-    const [hash = '', shortHash = '', author = '', secRaw = '', subject = '', body = ''] = header.split('\x1f')
-    if (!hash || !subject.trim()) continue
-    const ts = (Number(secRaw) || 0) * 1000
-    const files: string[] = []
-    let additions = 0
-    let deletions = 0
-    for (const line of statBlock.split('\n')) {
-      const t = line.trim()
-      if (!t) continue
-      const parts = t.split('\t')
-      if (parts.length < 3) continue
-      const adds = Number(parts[0])
-      const dels = Number(parts[1])
-      if (Number.isFinite(adds)) additions += adds
-      if (Number.isFinite(dels)) deletions += dels
-      const file = parts.slice(2).join('\t').trim()
-      if (file) files.push(file)
-    }
-    const cleanSubject = subject.trim()
-    const cleanBody = body.trim()
-    commits.push({
-      hash: hash.trim(),
-      shortHash: shortHash.trim() || hash.trim().slice(0, 7),
-      author: author.trim(),
-      ts,
-      subject: cleanSubject,
-      body: cleanBody,
-      kind: classifyChangeKind(cleanSubject, cleanBody, files),
-      files,
-      additions,
-      deletions,
-      prNumbers: extractPrNumbers(`${cleanSubject}\n${cleanBody}`),
-      sessionId: null,
-      sessionTitle: null,
-      entryId: null,
-    })
+  return raw.split('\x1e').flatMap((record): GitCommitNews[] => {
+    const [header = '', stats] = record.trim().split('\x1d')
+    const [hash = '', shortHash = '', author = '', seconds = '', subject = '', body = ''] = header.split('\x1f').map((part) => part.trim())
+    if (stats === undefined || !hash || !subject) return []
+    const rows = stats.split('\n').map((line) => line.trim().split('\t')).filter((parts) => parts.length >= 3)
+    // Binary files have a dash for their counts.
+    const sum = (at: 0 | 1) => rows.reduce((n, parts) => n + (Number(parts[at]) || 0), 0)
+    const files = rows.map((parts) => parts.slice(2).join('\t').trim()).filter(Boolean)
+    return [{
+      hash, shortHash: shortHash || hash.slice(0, 7), author, ts: (Number(seconds) || 0) * 1000, subject, body, kind: classifyChangeKind(subject, files), files,
+      additions: sum(0), deletions: sum(1), prNumbers: extractPrNumbers(`${subject}\n${body}`), ...UNLINKED,
+    }]
+  })
+}
+
+type SessionMatchIndex = ReturnType<typeof buildSessionIndex>
+
+/** A path, and its name alone: tools do not always give the whole of it. */
+const pathNames = (path: string) => [path, path.split('/').pop() ?? path]
+
+function buildSessionIndex(store: Store, project: ProjectSummary) {
+  return {
+    commands: store.sessionCommandHistory(project.sessions.map((s) => s.id)).map((row) => ({
+      ...row, lower: `${row.command}\n${row.output}`.toLowerCase(),
+      isCommitCmd: /\bgit\s+(?:[a-z-]+\s+)*(?:commit|cherry-pick|merge)\b/i.test(row.command) || /^\[[^\]]+\s+[0-9a-f]{7,}\]/m.test(row.output),
+      isPrCmd: /\bgh\s+pr\s+(?:create|merge)\b/i.test(row.command) || /github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/i.test(row.output),
+    })),
+    sessions: new Map(project.sessions.map((s) => [s.id, {
+      ...s, entries: store.entries(s.id).filter((e) => e.kind === 'prompt' && e.counted && !e.rewound).map((e) => ({ id: e.id, ts: e.ts, files: new Set(e.files.flatMap((f) => pathNames(f.displayPath))) })),
+    }])),
   }
-  return commits
 }
 
-interface CommandHit {
-  session: string
-  entry: string
-  ts: number
-  command: string
-  output: string
-  lower: string
-  isCommitCmd: boolean
-  isPrCmd: boolean
-}
-
-interface SessionMatchIndex {
-  commands: CommandHit[]
-  sessions: {
-    id: string
-    title: string
-    startedAt: number
-    updatedAt: number
-    gitBranch: string | null
-    entries: { id: string; ts: number; files: Set<string> }[]
-  }[]
-}
-
-function buildSessionIndex(store: Store, project: ProjectSummary): SessionMatchIndex {
-  const sessionIds = project.sessions.map((s) => s.id)
-  const commands: CommandHit[] = store.sessionCommandHistory(sessionIds).map((row) => ({
-    session: row.session,
-    entry: row.entry,
-    ts: row.ts,
-    command: row.command,
-    output: row.output,
-    lower: `${row.command}\n${row.output}`.toLowerCase(),
-    isCommitCmd: /\bgit\s+(?:[a-z-]+\s+)*(?:commit|cherry-pick|merge)\b/i.test(row.command) || /^\[[^\]]+\s+[0-9a-f]{7,}\]/m.test(row.output),
-    isPrCmd: /\bgh\s+pr\s+(?:create|merge)\b/i.test(row.command) || /github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/i.test(row.output),
-  }))
-  const sessions = project.sessions.map((s) => ({
-    id: s.id,
-    title: s.title,
-    startedAt: s.startedAt,
-    updatedAt: s.updatedAt,
-    gitBranch: s.gitBranch,
-    entries: store.entries(s.id, false)
-      .filter((e) => e.kind === 'prompt' && e.counted && !e.rewound)
-      .map((e) => ({
-        id: e.id,
-        ts: e.ts,
-        files: new Set(e.files.flatMap((f) => [f.displayPath, f.displayPath.split('/').pop() ?? f.displayPath])),
-      })),
-  }))
-  return { commands, sessions }
-}
-
-function linkCommit(commit: GitCommitNews, index: SessionMatchIndex): GitCommitNews {
-  const byId = new Map(index.sessions.map((s) => [s.id, s]))
-  const subjectNeedle = commit.subject.slice(0, 28).toLowerCase()
-  const hashNeedle = commit.shortHash.toLowerCase()
-
+function linkCommit(commit: GitCommitNews, { commands, sessions }: SessionMatchIndex): GitCommitNews {
+  const subject = commit.subject.slice(0, 28).toLowerCase()
+  const hash = commit.shortHash.toLowerCase()
+  const away = (c: { ts: number }) => Math.abs(c.ts - commit.ts)
   // 1. Exact commit command output near the commit timestamp (ignores unrelated later `git log` commands).
-  const cmdHits = index.commands.filter((c) => {
-    if (!c.isCommitCmd) return false
-    if (Math.abs(c.ts - commit.ts) > TWO_HOURS) return false
-    return (hashNeedle.length >= 6 && c.lower.includes(hashNeedle))
-      || (subjectNeedle.length >= 12 && c.command.toLowerCase().includes(subjectNeedle))
-  }).sort((a, b) => Math.abs(a.ts - commit.ts) - Math.abs(b.ts - commit.ts))
-
-  if (cmdHits[0]) {
-    const hit = cmdHits[0]
-    const s = byId.get(hit.session)
-    return { ...commit, sessionId: hit.session, sessionTitle: s?.title ?? null, entryId: hit.entry }
-  }
+  const [hit] = commands.filter((c) => c.isCommitCmd && away(c) <= TWO_HOURS && ((hash.length >= 6 && c.lower.includes(hash)) || (subject.length >= 12 && c.command.toLowerCase().includes(subject))))
+    .sort((a, b) => away(a) - away(b))
+  if (hit) return { ...commit, sessionId: hit.session, sessionTitle: sessions.get(hit.session)?.title ?? null, entryId: hit.entry }
 
   // 2. Fallback requires active session time window AND at least one overlapping file.
-  const commitFiles = new Set(commit.files.flatMap((f) => [f, f.split('/').pop() ?? f]))
-  if (!commitFiles.size) return commit
-  const candidates = index.sessions.filter((s) => commit.ts >= s.startedAt - 60_000 && commit.ts <= s.updatedAt + 15 * 60_000)
-  let bestSession: (typeof candidates)[number] | null = null
-  let bestEntry: { id: string; score: number } | null = null
-  for (const s of candidates) {
+  const files = [...new Set(commit.files.flatMap(pathNames))]
+  let best = { score: -Infinity, link: {} }
+  for (const s of sessions.values()) {
+    if (commit.ts < s.startedAt - 60_000 || commit.ts > s.updatedAt + 15 * 60_000) continue
     for (const e of s.entries) {
-      if (e.ts > commit.ts + 2 * 60_000) continue
-      let overlap = 0
-      for (const f of commitFiles) {
-        if (e.files.has(f)) overlap++
-      }
-      if (overlap === 0) continue
-      const deltaMin = Math.abs(commit.ts - e.ts) / 60_000
-      const score = overlap * 1000 - deltaMin
-      if (!bestEntry || score > bestEntry.score) {
-        bestEntry = { id: e.id, score }
-        bestSession = s
-      }
+      const overlap = e.ts > commit.ts + 2 * 60_000 ? 0 : files.filter((f) => e.files.has(f)).length
+      const score = overlap * 1000 - away(e) / 60_000
+      if (overlap && score > best.score) best = { score, link: { sessionId: s.id, sessionTitle: s.title, entryId: e.id } }
     }
   }
-  if (!bestSession || !bestEntry) return commit
-  return {
-    ...commit,
-    sessionId: bestSession.id,
-    sessionTitle: bestSession.title,
-    entryId: bestEntry.id,
-  }
+  return { ...commit, ...best.link }
 }
 
-function parseTimestamp(iso: unknown): number {
-  if (typeof iso !== 'string' || !iso) return 0
-  const t = Date.parse(iso)
-  return Number.isFinite(t) ? t : 0
-}
+const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
+const moment = (value: unknown) => Date.parse(text(value)) || 0
 
 function mapRawPr(raw: any): PullRequestNews {
-  const createdAt = parseTimestamp(raw.createdAt)
-  const updatedAt = parseTimestamp(raw.updatedAt)
-  const mergedAt = parseTimestamp(raw.mergedAt) || null
-  const state = raw.state === 'MERGED' || raw.state === 'CLOSED' ? raw.state : 'OPEN'
+  const [createdAt, updatedAt, mergedAt] = [moment(raw.createdAt), moment(raw.updatedAt), moment(raw.mergedAt) || null]
+  const ts = mergedAt || updatedAt || createdAt
   const title = typeof raw.title === 'string' ? raw.title.trim() : `PR #${raw.number}`
-  const body = typeof raw.body === 'string' ? raw.body.trim() : ''
-  const rawCommits = Array.isArray(raw.commits) ? raw.commits : []
-  const commits: GitCommitNews[] = rawCommits
-    .map((c: any): GitCommitNews | null => {
-      const hash = typeof c?.oid === 'string' ? c.oid : ''
-      const subject = typeof c?.messageHeadline === 'string' ? c.messageHeadline.trim() : ''
-      if (!hash || !subject) return null
-      const cBody = typeof c?.messageBody === 'string' ? c.messageBody.trim() : ''
-      const author = c?.authors?.[0]?.name || c?.authors?.[0]?.login || raw?.author?.login || ''
-      return {
-        hash,
-        shortHash: hash.slice(0, 7),
-        author,
-        ts: parseTimestamp(c?.authoredDate) || mergedAt || updatedAt || createdAt,
-        subject,
-        body: cBody,
-        kind: classifyChangeKind(subject, cBody),
-        files: [],
-        additions: 0,
-        deletions: 0,
-        prNumbers: [Number(raw.number)],
-        sessionId: null,
-        sessionTitle: null,
-        entryId: null,
-      }
-    })
-    .filter((c: GitCommitNews | null): c is GitCommitNews => c !== null)
-
+  const commits = (Array.isArray(raw.commits) ? raw.commits : []).flatMap((c: any): GitCommitNews[] => {
+    const [hash, subject] = [text(c?.oid), text(c?.messageHeadline)]
+    return hash && subject ? [{
+      hash, shortHash: hash.slice(0, 7), author: c.authors?.[0]?.name || c.authors?.[0]?.login || raw.author?.login || '', ts: moment(c.authoredDate) || ts, subject, body: text(c.messageBody),
+      kind: classifyChangeKind(subject), files: [], additions: 0, deletions: 0, prNumbers: [Number(raw.number)], ...UNLINKED,
+    }] : []
+  })
   return {
-    number: Number(raw.number),
-    title,
-    body,
-    state,
-    isDraft: Boolean(raw.isDraft),
-    url: typeof raw.url === 'string' ? raw.url : '',
-    author: raw.author?.login || raw.author?.name || '',
-    headBranch: typeof raw.headRefName === 'string' ? raw.headRefName : '',
-    baseBranch: typeof raw.baseRefName === 'string' ? raw.baseRefName : '',
-    createdAt,
-    updatedAt,
-    mergedAt,
-    ts: mergedAt || updatedAt || createdAt,
-    kind: classifyChangeKind(title, body),
-    mergeCommitHash: typeof raw.mergeCommit?.oid === 'string' ? raw.mergeCommit.oid : null,
-    additions: Number(raw.additions) || 0,
-    deletions: Number(raw.deletions) || 0,
-    changedFiles: Number(raw.changedFiles) || 0,
-    commits,
-    sessionId: null,
-    sessionTitle: null,
-    entryId: null,
+    number: Number(raw.number), title, body: text(raw.body), state: raw.state === 'MERGED' || raw.state === 'CLOSED' ? raw.state : 'OPEN', isDraft: Boolean(raw.isDraft), url: text(raw.url),
+    author: raw.author?.login || raw.author?.name || '', headBranch: text(raw.headRefName), baseBranch: text(raw.baseRefName), createdAt, updatedAt, mergedAt, ts, kind: classifyChangeKind(title),
+    mergeCommitHash: text(raw.mergeCommit?.oid) || null, additions: Number(raw.additions) || 0, deletions: Number(raw.deletions) || 0, changedFiles: Number(raw.changedFiles) || 0, commits, ...UNLINKED,
   }
 }
 
-function combineGitAndPrs(
-  localCommits: GitCommitNews[],
-  hasMore: boolean,
-  cachedPrs: PullRequestNews[],
-  index: SessionMatchIndex,
-  fetchedAt: number | null,
-  prError: string | null,
-): ProjectNews {
-  const linkedLocal = localCommits.map((c) => linkCommit(c, index))
-  const localByHash = new Map(linkedLocal.map((c) => [c.hash, c]))
-  const localByShort = new Map(linkedLocal.map((c) => [c.shortHash, c]))
-  const claimedHashes = new Set<string>()
-  const sessionById = new Map(index.sessions.map((s) => [s.id, s]))
+type CachedPrs = { fetchedAt: number | null; prs: PullRequestNews[]; error: string | null }
 
-  const prs = cachedPrs.map((pr) => {
-    const mergedCommits: GitCommitNews[] = []
-    const seenHash = new Set<string>()
+function combineGitAndPrs({ commits, hasMore }: GitRead, cached: CachedPrs, index: SessionMatchIndex): ProjectNews {
+  const local = commits.map((c) => linkCommit(c, index))
+  const byHash = new Map(local.flatMap((c) => [[c.shortHash, c], [c.hash, c]]))
+  const claimed = new Set<string>()
 
-    for (const prCommit of pr.commits) {
-      const local = localByHash.get(prCommit.hash) ?? localByShort.get(prCommit.shortHash)
-      const enriched = local ?? linkCommit(prCommit, index)
-      if (!seenHash.has(enriched.hash)) {
-        seenHash.add(enriched.hash)
-        mergedCommits.push(enriched)
-      }
-      if (local) claimedHashes.add(local.hash)
+  const prs = cached.prs.map((pr) => {
+    const own = new Map<string, GitCommitNews>()
+    const claim = (commit: GitCommitNews, shown = true) => {
+      claimed.add(commit.hash)
+      if (shown && !own.has(commit.hash)) own.set(commit.hash, commit)
     }
-
-    if (pr.mergeCommitHash) {
-      const mergeLocal = localByHash.get(pr.mergeCommitHash) ?? localByShort.get(pr.mergeCommitHash.slice(0, 7))
-      if (mergeLocal) {
-        claimedHashes.add(mergeLocal.hash)
-        if (!seenHash.has(mergeLocal.hash) && !/^merge pull request #\d+/i.test(mergeLocal.subject)) {
-          seenHash.add(mergeLocal.hash)
-          mergedCommits.push(mergeLocal)
-        }
-      }
-    }
-
-    for (const local of linkedLocal) {
-      if (local.prNumbers.includes(pr.number)) {
-        claimedHashes.add(local.hash)
-        if (!seenHash.has(local.hash)) {
-          seenHash.add(local.hash)
-          mergedCommits.push(local)
-        }
-      }
-    }
-
-    mergedCommits.sort((a, b) => b.ts - a.ts)
-
-    // Pick PR session/request link atomically from a single high-confidence match.
-    const commitLink = mergedCommits.find((c) => c.sessionId)
-    const cmdPrHit = !commitLink
-      ? index.commands.find((c) => c.isPrCmd && pr.url && c.lower.includes(pr.url.toLowerCase()))
-      : undefined
-    const branchSession = !commitLink && !cmdPrHit && pr.headBranch && !DEFAULT_BRANCHES.has(pr.headBranch)
-      ? index.sessions.find((s) => s.gitBranch === pr.headBranch)
-      : undefined
-
-    const link = commitLink
-      ? { sessionId: commitLink.sessionId, sessionTitle: commitLink.sessionTitle, entryId: commitLink.entryId }
-      : cmdPrHit
-        ? { sessionId: cmdPrHit.session, sessionTitle: sessionById.get(cmdPrHit.session)?.title ?? null, entryId: cmdPrHit.entry }
-        : branchSession
-          ? { sessionId: branchSession.id, sessionTitle: branchSession.title, entryId: null }
-          : { sessionId: null, sessionTitle: null, entryId: null }
-
-    return {
-      ...pr,
-      commits: mergedCommits,
-      ...link,
-    }
+    for (const c of pr.commits) claim(byHash.get(c.hash) ?? byHash.get(c.shortHash) ?? linkCommit(c, index))
+    const merge = pr.mergeCommitHash && (byHash.get(pr.mergeCommitHash) ?? byHash.get(pr.mergeCommitHash.slice(0, 7)))
+    if (merge) claim(merge, !/^merge pull request #\d+/i.test(merge.subject))
+    for (const c of local) if (c.prNumbers.includes(pr.number)) claim(c)
+    const list = [...own.values()].sort((a, b) => b.ts - a.ts)
+    return { ...pr, commits: list, ...linkPr(pr, list, index) }
   }).sort((a, b) => b.ts - a.ts || b.number - a.number)
 
-  const standaloneCommits = linkedLocal.filter((c) => !claimedHashes.has(c.hash))
-  return {
-    mode: 'git',
-    isGitRepo: true,
-    prs,
-    commits: standaloneCommits,
-    changes: [],
-    hasMore,
-    fetchedAt,
-    prError,
-  }
+  return { mode: 'git', isGitRepo: true, prs, commits: local.filter((c) => !claimed.has(c.hash)), changes: [], hasMore, fetchedAt: cached.fetchedAt, prError: cached.error }
 }
 
-interface GitRead { isGit: boolean; head: string; commits: GitCommitNews[]; hasMore: boolean }
+/** The session and request a pull request came from, all from the first match there is. */
+function linkPr(pr: PullRequestNews, commits: GitCommitNews[], { commands, sessions }: SessionMatchIndex) {
+  const commit = commits.find((c) => c.sessionId)
+  if (commit) return { sessionId: commit.sessionId, sessionTitle: commit.sessionTitle, entryId: commit.entryId }
+  const made = commands.find((c) => c.isPrCmd && pr.url && c.lower.includes(pr.url.toLowerCase()))
+  if (made) return { sessionId: made.session, sessionTitle: sessions.get(made.session)?.title ?? null, entryId: made.entry }
+  const branch = pr.headBranch && !DEFAULT_BRANCHES.has(pr.headBranch) && [...sessions.values()].find((s) => s.gitBranch === pr.headBranch)
+  return branch ? { sessionId: branch.id, sessionTitle: branch.title, entryId: null } : UNLINKED
+}
 
-/** The commits behind a HEAD never change, so the log is only read again once it moves. */
-async function readGitCommits(project: string, cwd: string, limit: number, runners?: NewsRunners): Promise<GitRead> {
-  const exec = runners?.exec ?? runCommand
-  let head = ''
+interface GitRead { head: string; commits: GitCommitNews[]; hasMore: boolean }
+
+/** The commits behind a HEAD never change, so the log is only read again once it moves. Null outside a Git repository. */
+async function readGitCommits(project: string, cwd: string, limit: number, exec: Exec): Promise<GitRead | null> {
+  let head: string
   try {
     head = (await exec('git', ['rev-parse', 'HEAD'], cwd, 3_000)).trim()
   } catch {
-    try {
-      await exec('git', ['rev-parse', '--is-inside-work-tree'], cwd, 3_000)
-      return { isGit: true, head: 'EMPTY', commits: [], hasMore: false }
-    } catch {
-      return { isGit: false, head: '', commits: [], hasMore: false }
-    }
+    return exec('git', ['rev-parse', '--is-inside-work-tree'], cwd, 3_000).then(() => ({ head: 'EMPTY', commits: [], hasMore: false }), () => null)
   }
   const key = JSON.stringify([cwd, head, limit])
-  const known = runners?.exec ? undefined : commitCache.get(project)
-  if (known?.key === key) {
-    remember(commitCache, project, known)
-    return known.read
-  }
+  const known = commitCache.get(project)
+  if (known?.key === key) return remember(commitCache, project, known).read
   try {
-    const out = await exec('git', ['log', head, '-n', String(limit + 1), '--no-merges', '--date=unix', `--format=${LOG_FORMAT}`, '--numstat'], cwd, 8_000)
-    const parsed = parseGitLog(out)
-    const read = { isGit: true, head, commits: parsed.slice(0, limit), hasMore: parsed.length > limit }
-    if (!runners?.exec) remember(commitCache, project, { key, read })
-    return read
+    const parsed = parseGitLog(await exec('git', ['log', head, '-n', String(limit + 1), '--no-merges', '--date=unix', `--format=${LOG_FORMAT}`, '--numstat'], cwd, 8_000))
+    return remember(commitCache, project, { key, read: { head, commits: parsed.slice(0, limit), hasMore: parsed.length > limit } }).read
   } catch (error) {
     // Not the same as a repository without commits, so it is never shown or kept as one.
-    throw new Error(`The Git history could not be read. ${error instanceof Error ? error.message.split('\n')[0] : ''}`.trim())
+    throw new Error(`The Git history could not be read. ${errorText(error).split('\n')[0]}`.trim())
   }
 }
 
@@ -413,71 +181,40 @@ function formatGhError(error: unknown): string {
 const KEEP = 8
 const commitCache = new Map<string, { key: string; read: GitRead }>()
 const newsCache = new Map<string, { key: string; value: ProjectNews }>()
-function remember<T>(cache: Map<string, T>, project: string, value: T): void {
+function remember<T>(cache: Map<string, T>, project: string, value: T): T {
   cache.delete(project)
   cache.set(project, value)
   if (cache.size > KEEP) cache.delete(cache.keys().next().value!)
+  return value
 }
 export function forgetNews(project: string): void {
   commitCache.delete(project)
   newsCache.delete(project)
 }
 
-/** Local commits + cached GitHub PRs (or session summary fallback for non-git folders). */
-export async function projectNews(store: Store, project: ProjectSummary, runners?: NewsRunners, requestedLimit = DEFAULT_LIMIT): Promise<ProjectNews> {
+/** Local commits + cached GitHub PRs (or session summary fallback for non-git folders). `fetch` asks GitHub for its pull requests first. */
+export async function projectNews(store: Store, project: ProjectSummary, requestedLimit = DEFAULT_LIMIT, exec = command, fetch = false): Promise<ProjectNews> {
   const limit = Math.max(20, Math.min(MAX_LIMIT, Math.trunc(requestedLimit)))
-  if (!project.path || !existsSync(project.path)) {
-    return { mode: 'sessions', isGitRepo: false, prs: [], commits: [], changes: whatsNew(store, project), hasMore: false, fetchedAt: null, prError: null }
-  }
-  const { isGit, head, commits, hasMore } = await readGitCommits(project.id, project.path, limit, runners)
-  if (!isGit) {
-    return { mode: 'sessions', isGitRepo: false, prs: [], commits: [], changes: whatsNew(store, project), hasMore: false, fetchedAt: null, prError: null }
-  }
-  const cached = store.projectPrs(project.id)
-  const cacheKey = JSON.stringify([project.id, project.path, head, limit, project.updatedAt, project.sessions.length, cached?.fetchedAt ?? null, cached?.error ?? null, cached?.prs.length ?? 0])
-  if (!runners?.exec) {
-    const hit = newsCache.get(project.id)
-    if (hit?.key === cacheKey) {
-      remember(newsCache, project.id, hit)
-      return hit.value
-    }
-  }
-  const index = buildSessionIndex(store, project)
-  const value = combineGitAndPrs(commits, hasMore, cached?.prs ?? [], index, cached?.fetchedAt ?? null, cached?.error ?? null)
-  if (!runners?.exec) remember(newsCache, project.id, { key: cacheKey, value })
-  return value
+  const read = existsSync(project.path) ? await readGitCommits(project.id, project.path, limit, exec) : null
+  if (!read) return { mode: 'sessions', isGitRepo: false, prs: [], commits: [], changes: whatsNew(store, project), hasMore: false, fetchedAt: null, prError: null }
+  if (fetch) await fetchPrs(store, project, exec)
+  const cached = store.projectPrs(project.id) ?? { fetchedAt: null, prs: [], error: null }
+  const key = JSON.stringify([project.path, read.head, limit, project.updatedAt, project.sessions.length, cached.fetchedAt, cached.error, cached.prs.length])
+  const hit = newsCache.get(project.id)
+  return remember(newsCache, project.id, hit?.key === key ? hit : { key, value: combineGitAndPrs(read, cached, buildSessionIndex(store, project)) }).value
 }
 
-/** Fetches pull requests via `gh pr list`, caches them in SQLite, and returns refreshed ProjectNews. */
-export async function syncProjectNews(store: Store, project: ProjectSummary, runners?: NewsRunners, requestedLimit = DEFAULT_LIMIT): Promise<ProjectNews> {
-  const limit = Math.max(20, Math.min(MAX_LIMIT, Math.trunc(requestedLimit)))
-  const exec = runners?.exec ?? runCommand
-  if (!project.path || !existsSync(project.path)) {
-    return { mode: 'sessions', isGitRepo: false, prs: [], commits: [], changes: whatsNew(store, project), hasMore: false, fetchedAt: null, prError: null }
-  }
-  const { isGit, head, commits, hasMore } = await readGitCommits(project.id, project.path, limit, runners)
-  if (!isGit) {
-    return { mode: 'sessions', isGitRepo: false, prs: [], commits: [], changes: whatsNew(store, project), hasMore: false, fetchedAt: null, prError: null }
-  }
+export const syncProjectNews = (store: Store, project: ProjectSummary, limit?: number, exec?: Exec): Promise<ProjectNews> => projectNews(store, project, limit, exec, true)
 
+/** Keeps what `gh pr list` says, or why it said nothing next to what it said before. */
+async function fetchPrs(store: Store, project: ProjectSummary, exec: Exec): Promise<void> {
   let prs = store.projectPrs(project.id)?.prs ?? []
-  let prError: string | null = null
-  let fetchedAt: number | null
+  let error: string | null = null
   try {
-    const raw = await exec('gh', ['pr', 'list', '--state', 'all', '--limit', String(PR_LIMIT), '--json', PR_FIELDS], project.path, 15_000)
-    const parsed = JSON.parse(raw)
-    if (Array.isArray(parsed)) prs = parsed.map(mapRawPr)
-    fetchedAt = store.saveProjectPrs(project.id, prs, null)
-  } catch (error) {
-    prError = formatGhError(error)
-    fetchedAt = store.saveProjectPrs(project.id, prs, prError)
+    const list = JSON.parse(await exec('gh', ['pr', 'list', '--state', 'all', '--limit', String(PR_LIMIT), '--json', PR_FIELDS], project.path, 15_000))
+    if (Array.isArray(list)) prs = list.map(mapRawPr)
+  } catch (problem) {
+    error = formatGhError(problem)
   }
-
-  const index = buildSessionIndex(store, project)
-  const value = combineGitAndPrs(commits, hasMore, prs, index, fetchedAt, prError)
-  if (!runners?.exec) {
-    const cacheKey = JSON.stringify([project.id, project.path, head, limit, project.updatedAt, project.sessions.length, fetchedAt, prError, prs.length])
-    remember(newsCache, project.id, { key: cacheKey, value })
-  }
-  return value
+  store.saveProjectPrs(project.id, prs, error)
 }

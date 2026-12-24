@@ -1,11 +1,11 @@
 import { citedIn, withoutCitations } from '@shared/sections'
 import type { Story, StoryDocKind, StoryExport } from '@shared/types'
 import type { Store } from '../db'
+import { clock } from '../transcript/text'
 import { redact } from '@shared/redact'
 
 const NAMES: Record<StoryDocKind, string> = { journey: 'development-story', case: 'case-study', interview: 'interview-notes' }
-const two = (n: number) => String(n).padStart(2, '0')
-const when = (ts: number) => `${new Date(ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}, ${two(new Date(ts).getHours())}:${two(new Date(ts).getMinutes())}`
+const when = (ts: number) => `${new Date(ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}, ${clock(ts)}`
 const quote = (text: string) => text.split('\n').map((line) => (line ? `> ${line}` : '>')).join('\n')
 const BY = { you: 'my decision', claude: 'suggested or made by Claude', both: 'worked out together' } as const
 const BASIS = { said: 'I said so', shown: 'shown in the conversation', interpreted: 'an interpretation' } as const

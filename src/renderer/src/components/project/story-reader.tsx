@@ -1,18 +1,17 @@
 import { useId, useState, type ReactNode } from 'react'
 import { BracesIcon, ChevronDownIcon, CopyIcon, DownloadIcon, FileTextIcon, ListChecksIcon, MessagesSquareIcon, PlusIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon } from 'lucide-react'
-import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { toast } from '@/components/ui/toast'
+import { Blank, Confirm, Trouble } from '@/components/pieces'
 import { StoryEvidence } from '@/components/project/story-evidence'
 import { SectionEditor, StorySection } from '@/components/project/story-section'
 import { StorySources } from '@/components/project/story-sources'
-import { errorText, useAiJob } from '@/hooks/use-ai-job'
+import { useAiJob } from '@/hooks/use-ai-job'
+import { attempt as trying, done, undoable } from '@/lib/notify'
 import { count, date, time } from '@/lib/format'
 import { splitSections, withoutCitations } from '@shared/sections'
 import type { ClaudeStatus, Story, StoryCheck, StoryDocKind, StoryExport } from '@shared/types'
@@ -43,29 +42,20 @@ export function StoryReader({ story, projectName, claude, banner, onVersion, onR
   const doc = page === 'evidence' ? undefined : story.docs.find((d) => d.kind === page)
   const ready = claude?.state === 'ready'
 
-  const attempt = async (run: () => Promise<unknown>, failed: string): Promise<boolean> => {
-    try {
-      await run()
-      onReload()
-      return true
-    } catch (e) {
-      toast.add({ title: failed, description: errorText(e), type: 'error' })
-      return false
-    }
+  const attempt = async (run: () => Promise<unknown>, title: string) => {
+    const ok = await trying(title, run)
+    if (ok) onReload()
+    return ok
   }
   const undo = (kind: StoryDocKind) => attempt(() => window.buildlog.undoStoryDoc(story.id, kind), 'Nothing could be undone')
-  const exportAs = async (options: StoryExport) => {
-    try {
-      const path = await window.buildlog.exportStory(story.id, options)
-      if (path) toast.add({ title: 'Exported', description: path, type: 'success' })
-    } catch (e) {
-      toast.add({ title: 'Export failed', description: errorText(e), type: 'error' })
-    }
-  }
+  const exportAs = (options: StoryExport) => void trying('Export failed', async () => {
+    const path = await window.buildlog.exportStory(story.id, options)
+    if (path) done('Exported', path)
+  })
   const copy = async () => {
     if (!doc) return
     await navigator.clipboard.writeText(references[doc.kind] ? doc.markdown : withoutCitations(doc.markdown))
-    toast.add({ title: `${NAME[doc.kind]} copied`, type: 'success' })
+    done(`${NAME[doc.kind]} copied`)
   }
   const added = [story.newRequests > 0 && count(story.newRequests, 'new request'), story.newSessions > 0 && count(story.newSessions, 'new session')].filter(Boolean).join(' and ')
 
@@ -86,16 +76,16 @@ export function StoryReader({ story, projectName, claude, banner, onVersion, onR
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>{NAME[doc.kind]}</DropdownMenuLabel>
                     <DropdownMenuItem onClick={() => void copy()}><CopyIcon />Copy text</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => void exportAs({ doc: doc.kind, format: 'markdown', sources: false })}><FileTextIcon />Markdown</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => void exportAs({ doc: doc.kind, format: 'markdown', sources: true })}><ListChecksIcon />Markdown with sources</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => exportAs({ doc: doc.kind, format: 'markdown', sources: false })}><FileTextIcon />Markdown</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => exportAs({ doc: doc.kind, format: 'markdown', sources: true })}><ListChecksIcon />Markdown with sources</DropdownMenuItem>
                   </DropdownMenuGroup>
                   <DropdownMenuSeparator />
                 </>
               )}
               <DropdownMenuGroup>
                 <DropdownMenuLabel>Everything</DropdownMenuLabel>
-                <DropdownMenuItem onClick={() => void exportAs({ doc: 'all', format: 'markdown', sources: true })}><FileTextIcon />Markdown</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void exportAs({ doc: 'all', format: 'json', sources: true })}><BracesIcon />JSON</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => exportAs({ doc: 'all', format: 'markdown', sources: true })}><FileTextIcon />Markdown</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => exportAs({ doc: 'all', format: 'json', sources: true })}><BracesIcon />JSON</DropdownMenuItem>
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -159,20 +149,18 @@ export function StoryReader({ story, projectName, claude, banner, onVersion, onR
       </div>
 
       <StorySources storyId={story.id} refs={sources} onClose={() => setSources(null)} onOpen={onOpen} />
-      <AlertDialog open={deleting} onOpenChange={setDeleting}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete this version of the story?</AlertDialogTitle>
-            <AlertDialogDescription>The documents written on {stamp(story.createdAt)} and your edits to them will be gone for good. The sessions of {projectName} and other versions stay.</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => { setDeleting(false); void attempt(async () => { await window.buildlog.deleteStory(story.id); onVersion(undefined) }, 'The story could not be deleted') }}>Delete version</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <Confirm open={deleting} destructive title="Delete this version of the story?" text={`The documents written on ${stamp(story.createdAt)} and your edits to them will be gone for good. The sessions of ${projectName} and other versions stay.`} action="Delete version"
+        onClose={() => setDeleting(false)} onConfirm={() => void attempt(async () => { await window.buildlog.deleteStory(story.id); onVersion(undefined) }, 'The story could not be deleted')} />
     </div>
   )
+}
+
+/** Reads the story again each time a run ends. */
+function useAfterRun(runs: number, reload: () => void) {
+  const [seen, setSeen] = useState(runs)
+  if (seen === runs) return
+  setSeen(runs)
+  queueMicrotask(reload)
 }
 
 interface StoryDocumentProps {
@@ -192,29 +180,16 @@ function StoryDocument({ story, kind, references, canAsk, onSources, onReload, o
   const [adding, setAdding] = useState(false)
   const { state, start, cancel, reset } = useAiJob(`story-section:${story.id}:${kind}`)
   const at = state.phase === 'running' ? Number(state.input) : null
-  const [seen, setSeen] = useState(state.runs)
-  if (seen !== state.runs) {
-    setSeen(state.runs)
-    queueMicrotask(onReload)
-  }
+  useAfterRun(state.runs, onReload)
 
   const save = async (index: number, before: string, after: string) => {
     const ok = await attempt(() => window.buildlog.saveStorySection(story.id, kind, index, before, after), 'Your change was not saved')
-    if (ok && !after) {
-      const id = toast.add({ title: 'Section removed', type: 'success', actionProps: { children: 'Undo', onClick: () => { toast.close(id); onUndo() } } })
-    }
+    if (ok && !after) undoable('Section removed', onUndo)
     return ok
   }
   return (
     <>
-      {state.phase === 'error' && (
-        <Alert variant="destructive" className="mb-6">
-          <TriangleAlertIcon />
-          <AlertTitle>The section was not rewritten</AlertTitle>
-          <AlertDescription>{state.message}</AlertDescription>
-          <AlertAction><Button variant="outline" size="xs" onClick={reset}>Dismiss</Button></AlertAction>
-        </Alert>
-      )}
+      {state.phase === 'error' && <Trouble className="mb-6" title="The section was not rewritten" text={state.message} action="Dismiss" onAction={reset} />}
       <article className="flex flex-col gap-9">
         {sections.map((section, index) => (
           <StorySection
@@ -270,21 +245,12 @@ function Checks({ story, kind, onDismiss }: { story: Story; kind: StoryDocKind; 
 
 function MissingInterview({ story, ready, onReload }: { story: Story; ready: boolean; onReload: () => void }) {
   const { state, start, cancel } = useAiJob(`story-interview:${story.id}`)
-  const [seen, setSeen] = useState(state.runs)
-  if (seen !== state.runs) {
-    setSeen(state.runs)
-    queueMicrotask(onReload)
-  }
+  useAfterRun(state.runs, onReload)
   if (state.phase === 'running')
     return <div className="flex items-center gap-2.5 text-sm text-muted-foreground" role="status"><Spinner /><span className="flex-1">Writing and checking the interview notes.</span><Button variant="outline" size="sm" onClick={cancel}>Stop</Button></div>
   return (
-    <Empty className="min-h-80">
-      <EmptyHeader>
-        <EmptyMedia variant="icon"><MessagesSquareIcon /></EmptyMedia>
-        <EmptyTitle>No interview notes in this version</EmptyTitle>
-        <EmptyDescription>{state.phase === 'error' ? `The notes were not finished. ${state.message}` : 'Claude can write them from the notes it already has. They go to Anthropic through your own Claude Code account.'}</EmptyDescription>
-      </EmptyHeader>
-      <EmptyContent><Button size="sm" disabled={!ready} onClick={() => void start('Writing', '', (jobId) => window.buildlog.writeInterviewNotes(story.id, jobId))}>Write interview notes</Button></EmptyContent>
-    </Empty>
+    <Blank icon={MessagesSquareIcon} title="No interview notes in this version" text={state.phase === 'error' ? `The notes were not finished. ${state.message}` : 'Claude can write them from the notes it already has. They go to Anthropic through your own Claude Code account.'}>
+      <Button size="sm" disabled={!ready} onClick={() => void start('Writing', '', (jobId) => window.buildlog.writeInterviewNotes(story.id, jobId))}>Write interview notes</Button>
+    </Blank>
   )
 }

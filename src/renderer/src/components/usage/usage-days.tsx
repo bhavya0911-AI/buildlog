@@ -1,22 +1,15 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { count, date, time, tokenCount } from '@/lib/format'
-import { axisStep, perDay, perHour, providerDays, providerHours } from '@/lib/usage'
+import { axisStep, perBucket, perProvider } from '@/lib/usage'
+import { AGENTS } from '@shared/chat'
 import { usedTokens, type UsageRow } from '@shared/usage'
-
-const SERIES_COLOR: Record<string, string> = {
-  claude: 'var(--provider-claude)',
-  antigravity: 'var(--provider-antigravity)',
-  chatgpt: 'var(--provider-chatgpt)',
-}
 
 const hourRange = (ts: number) => `${time(ts)}–${time(ts + 3_600_000)}`
 
 export function Days({ rows, days, unit = 'day', aggregate = false, provider = (id) => id }: { provider?: (id: string) => string; rows: UsageRow[]; days: number[]; unit?: 'day' | 'hour'; aggregate?: boolean }) {
   const hourly = unit === 'hour'
-  const list = hourly ? perHour(rows, days) : perDay(rows, days)
-  const series = (hourly ? providerHours : providerDays)(rows, days, provider).map((s) => ({
-    ...s, color: SERIES_COLOR[s.id] ?? 'var(--provider-other)',
-  }))
+  const list = perBucket(rows, days, hourly)
+  const series = perProvider(rows, days, provider, hourly).map((s) => ({ ...s, color: AGENTS.some((id) => id === s.id) ? `var(--provider-${s.id})` : 'var(--provider-other)' }))
   const step = axisStep(Math.max(0, ...series.flatMap((s) => s.values)))
   const showTick = (i: number) => (hourly ? i % 4 === 0 : (days.length - 1 - i) % (days.length <= 7 ? 1 : Math.ceil(days.length / 5)) === 0)
   return (

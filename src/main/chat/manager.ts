@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { AgentId, ChatAnswer, ChatBlock, ChatEvent, ChatImage, ChatModel, ChatOptions, ChatSnapshot, ChatTurn, TurnStatus } from '@shared/chat'
+import { chatState, type AgentId, type ChatAnswer, type ChatBlock, type ChatEvent, type ChatImage, type ChatModel, type ChatOptions, type ChatSnapshot, type ChatTurn, type TurnStatus } from '@shared/chat'
+import { errorText } from '@shared/error'
 import type { ContextUse, PlanLimits } from '@shared/usage'
 import { redact } from '@shared/redact'
 import type { Agent, AgentEvent, AgentRun } from './agent'
@@ -21,7 +22,6 @@ interface Chat {
   sessionId: string
   projectId: string
   agent: AgentId
-  forkOf: string | null
   options: ChatOptions
   context: ContextUse | null
   turns: ChatTurn[]
@@ -63,16 +63,8 @@ export class ChatManager {
     return this.chats.has(sessionId)
   }
 
-  place(sessionId: string): ChatPlace | null {
-    return this.chats.get(sessionId)?.place ?? null
-  }
-
-  forkOf(sessionId: string): string | null {
-    return this.chats.get(sessionId)?.forkOf ?? null
-  }
-
   list(): ChatSnapshot[] {
-    return [...this.chats.values()].map((chat) => this.snapshot(chat))
+    return [...this.chats.values()].map((chat) => ({ ...this.meta(chat), turns: chat.turns }))
   }
 
   /** Processes this app started, so they are not mistaken for another app holding the session. */
@@ -82,29 +74,29 @@ export class ChatManager {
 
   /** Sessions Claude is working on, or waiting in, right now. */
   busy(): number {
-    return [...this.chats.values()].filter((c) => ['working', 'waiting'].includes(c.turns.at(-1)?.status ?? '')).length
+    return [...this.chats.values()].filter((c) => chatState(c.turns)).length
   }
 
   /** Every chat in this app run. Those Buildlog has not read yet are shown from this. */
-  starting(): { sessionId: string; projectId: string; forkOf: string | null; title: string; startedAt: number; agent: AgentId }[] {
-    return [...this.chats.values()].map((c) => ({ sessionId: c.sessionId, projectId: c.projectId, forkOf: c.forkOf, title: c.turns[0]?.prompt ?? '', startedAt: c.startedAt, agent: c.agent }))
+  starting(): { sessionId: string; projectId: string; title: string; startedAt: number; agent: AgentId }[] {
+    return [...this.chats.values()].map((c) => ({ sessionId: c.sessionId, projectId: c.projectId, title: c.turns[0]?.prompt ?? '', startedAt: c.startedAt, agent: c.agent }))
   }
 
   /** A new session. Returns its id at once; Claude starts in the background. */
   create(place: ChatPlace, prompt: string, images: ChatImage[], options: ChatOptions, agent: AgentId = 'claude', sessionId: string = agent === 'chatgpt' ? 'codex:' + randomUUID() : randomUUID()): string {
-    const chat = this.add(sessionId, place, options, agent, null)
+    const chat = this.add(sessionId, place, options, agent)
     void this.send(chat.sessionId, prompt, images, options)
     return chat.sessionId
   }
 
   /** Continues any session, started here or anywhere else. */
   async send(sessionId: string, prompt: string, images: ChatImage[], options: ChatOptions, place?: ChatPlace, agent: AgentId = 'claude'): Promise<void> {
-    const chat = this.chats.get(sessionId) ?? (place ? this.add(sessionId, place, options, agent, null, true) : null)
+    const chat = this.chats.get(sessionId) ?? (place ? this.add(sessionId, place, options, agent, true) : null)
     if (!chat) throw new Error('That session is not in Buildlog any more.')
-    if (['working', 'waiting'].includes(chat.turns.at(-1)?.status ?? '')) throw new Error('The agent is still working on your last message.')
-    if (place) chat.place = { ...place, env: place.env }
+    if (chatState(chat.turns)) throw new Error('The agent is still working on your last message.')
+    if (place) chat.place = place
     chat.options = options
-    this.emit({ type: 'chat', chat: this.meta(chat) })
+    this.tell(chat)
     if (chat.idle) clearTimeout(chat.idle)
     const turn: ChatTurn = { id: randomUUID(), ts: Date.now(), prompt, images: images.length, blocks: [], status: 'working' }
     chat.turns.push(turn)
@@ -117,7 +109,7 @@ export class ChatManager {
       chat.saved = true
     } catch (error) {
       if (this.chats.get(sessionId) !== chat) return
-      this.finish(chat, 'failed', error instanceof Error ? error.message : String(error))
+      this.finish(chat, 'failed', errorText(error))
     }
   }
 
@@ -133,7 +125,7 @@ export class ChatManager {
     this.put(chat, turn, { ...block, outcome, reply: answer.kind === 'allow' && answer.remember ? 'for this session' : reply })
     if (answer.kind === 'plan' && answer.approve && answer.mode) {
       chat.options = { ...chat.options, mode: answer.mode }
-      this.emit({ type: 'chat', chat: this.meta(chat) })
+      this.tell(chat)
     }
     // The step it was about comes back, now that it may run.
     const hidden = chat.hidden.get(blockId)
@@ -169,7 +161,7 @@ export class ChatManager {
     if (!chat) return
     chat.options = options
     chat.run?.setOptions(options)
-    this.emit({ type: 'chat', chat: this.meta(chat) })
+    this.tell(chat)
   }
 
   closeAll(): void {
@@ -179,10 +171,10 @@ export class ChatManager {
     }
   }
 
-  private add(sessionId: string, place: ChatPlace, options: ChatOptions, agent: AgentId, forkOf: string | null, saved = false): Chat {
-    const chat: Chat = { sessionId, projectId: place.projectId, agent, forkOf, options, context: null, turns: [], place, run: null, starting: null, saved, raw: new Map(), hidden: new Map(), refused: new Set(), idle: null, startedAt: Date.now() }
+  private add(sessionId: string, place: ChatPlace, options: ChatOptions, agent: AgentId, saved = false): Chat {
+    const chat: Chat = { sessionId, projectId: place.projectId, agent, options, context: null, turns: [], place, run: null, starting: null, saved, raw: new Map(), hidden: new Map(), refused: new Set(), idle: null, startedAt: Date.now() }
     this.chats.set(sessionId, chat)
-    this.emit({ type: 'chat', chat: this.meta(chat) })
+    this.tell(chat)
     return chat
   }
 
@@ -193,11 +185,11 @@ export class ChatManager {
     const agent = this.agents[chat.agent]
     if (!agent) throw new Error('This provider is unavailable.')
     chat.starting = agent
-      .start({ cwd: chat.place.cwd, sessionId: chat.sessionId, resume: chat.saved ? chat.sessionId : chat.forkOf, fork: !chat.saved && chat.forkOf !== null, options: chat.options, env: chat.place.env }, (event) => this.onEvent(chat, run, event))
+      .start({ cwd: chat.place.cwd, sessionId: chat.sessionId, resume: chat.saved, options: chat.options, env: chat.place.env }, (event) => this.onEvent(chat, run, event))
       .then((started) => {
         run = started
         chat.run = started
-        if (started.reasoning || chat.agent === 'antigravity') this.emit({ type: 'chat', chat: this.meta(chat) })
+        if (started.reasoning || chat.agent === 'antigravity') this.tell(chat)
         return started
       })
       .finally(() => (chat.starting = null))
@@ -211,20 +203,20 @@ export class ChatManager {
     if (event.type === 'context') {
       chat.context = event.context
       if (event.context.parts.length) this.learned.window?.(event.model, event.context.size)
-      this.emit({ type: 'chat', chat: this.meta(chat) })
+      this.tell(chat)
       return
     }
     if (event.type === 'exit') {
       chat.run = null
-      if (['working', 'waiting'].includes(chat.turns.at(-1)?.status ?? '')) this.finish(chat, 'failed', event.error ?? 'The agent ended unexpectedly.')
+      if (chatState(chat.turns)) this.finish(chat, 'failed', event.error ?? 'The agent ended unexpectedly.')
       return
     }
-    let turn = chat.turns.at(-1)
+    const turn = chat.turns.at(-1)
     if (event.type === 'working') {
       // A background task finished after the reply. Its work belongs to the last message.
       if (chat.idle) clearTimeout(chat.idle)
       chat.idle = null
-      if (turn && !['working', 'waiting'].includes(turn.status)) this.setStatus(chat, turn, 'working')
+      if (turn && !chatState([turn])) this.setStatus(chat, turn, 'working')
       return
     }
     if (!turn) return
@@ -334,11 +326,12 @@ export class ChatManager {
     for (const event of events) this.emit(event)
   }
 
-  private meta(chat: Chat): Omit<ChatSnapshot, 'turns'> {
-    return { sessionId: chat.sessionId, projectId: chat.projectId, agent: chat.agent, forkOf: chat.forkOf, options: chat.options, context: chat.context, reasoning: chat.run?.reasoning }
+  /** What the window knows about a chat, next to its messages. */
+  private meta({ sessionId, projectId, agent, options, context, run }: Chat): Omit<ChatSnapshot, 'turns'> {
+    return { sessionId, projectId, agent, options, context, reasoning: run?.reasoning }
   }
 
-  private snapshot(chat: Chat): ChatSnapshot {
-    return { ...this.meta(chat), turns: chat.turns }
+  private tell(chat: Chat): void {
+    this.emit({ type: 'chat', chat: this.meta(chat) })
   }
 }

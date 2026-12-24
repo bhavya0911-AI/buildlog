@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import type { ChatImage } from '@shared/chat'
 
-export interface Draft {
+interface Draft {
   text: string
   images: ChatImage[]
 }

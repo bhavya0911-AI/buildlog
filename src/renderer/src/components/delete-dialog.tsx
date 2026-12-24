@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
+import { Confirm } from '@/components/pieces'
 import { count } from '@/lib/format'
 import type { ProjectSummary, SessionSummary } from '@shared/types'
 
@@ -26,20 +26,7 @@ export function DeleteDialog({ target, onClose, onDelete }: { target: DeleteTarg
   // Keeps the words in place while the dialog fades out.
   const [shown, setShown] = useState(target)
   if (target && target !== shown) setShown(target)
-  return (
-    <AlertDialog open={target !== null} onOpenChange={(open) => !open && onClose()}>
-      {shown && (
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="max-w-full wrap-anywhere">{'project' in shown ? `Delete ${shown.project.name}?` : 'Delete this session?'}</AlertDialogTitle>
-            <AlertDialogDescription className="max-w-full wrap-anywhere">{describe(shown)}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => { onClose(); onDelete(shown) }}>{'project' in shown ? 'Delete project' : 'Delete session'}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      )}
-    </AlertDialog>
-  )
+  const [title, action] = shown && 'project' in shown ? [`Delete ${shown.project.name}?`, 'Delete project'] : ['Delete this session?', 'Delete session']
+  // Always there, closed at first: a dialog that starts out open takes the click that opened it for a key press, and shows a focus ring.
+  return <Confirm open={target !== null} title={title} text={shown && describe(shown)} action={action} destructive className="max-w-full wrap-anywhere" onClose={onClose} onConfirm={() => shown && onDelete(shown)} />
 }

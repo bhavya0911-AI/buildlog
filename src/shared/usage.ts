@@ -115,4 +115,6 @@ export interface T3Summary {
   at: number
   buckets: T3Bucket[]
   dayHours?: T3HourBucket[]
+  /** Where T3 Code's own snapshot begins, when Buildlog counted the days before it. */
+  countedBefore?: string
 }

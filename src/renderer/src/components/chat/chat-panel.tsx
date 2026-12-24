@@ -6,15 +6,15 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Message, MessageContent } from '@/components/ui/message'
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from '@/components/ui/message-scroller'
 import { Spinner } from '@/components/ui/spinner'
-import { toast } from '@/components/ui/toast'
 import { Markdown } from '@/components/markdown'
 import { LiveDot } from '@/components/sync-badge'
 import { Counts } from '@/components/session/entry-details'
 import { DiffView } from '@/components/session/diff-view'
+import { Notice, ProviderActions } from '@/components/chat/notice'
 import { Composer } from '@/components/chat/composer'
 import { SideTimeline } from '@/components/chat/side-timeline'
 import { ContextRing } from '@/components/usage/context-ring'
-import { errorText } from '@/hooks/use-ai-job'
+import { attempt } from '@/lib/notify'
 import { keepOptions, useElsewhere, useOpenChat } from '@/hooks/use-chat'
 import { restoreDraft, setDraft } from '@/lib/drafts'
 import { count } from '@/lib/format'
@@ -94,12 +94,7 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
   const onMode = useCallback((mode: ChatMode) => changeMode.current(mode), [])
   const send = async (text: string, images: ChatImage[]) => {
     setDraft(session.id, null)
-    try {
-      await api.sendChat(session.id, text, images, options)
-    } catch (e) {
-      restoreDraft(session.id, { text, images })
-      toast.add({ title: 'That was not sent', description: errorText(e), type: 'error' })
-    }
+    if (!(await attempt('That was not sent', () => api.sendChat(session.id, text, images, options)))) restoreDraft(session.id, { text, images })
   }
 
   // Another app may have carried on since the last message sent here.
@@ -127,16 +122,7 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
         </MessageScroller>
         <div className="scroll-area-header shrink-0"><div className="mx-auto w-full max-w-3xl px-5 pt-1 pb-4 md:px-8">
           {provider.error && !busy ? (
-            <Notice title={name + ' is unavailable'} text={provider.error} action={
-              <div className="flex items-center gap-2">
-                {provider.signedOut && (
-                  <Button size="sm" disabled={provider.connecting} onClick={() => void provider.connect()}>
-                    {provider.connecting ? 'Signing in…' : `Sign in to ${name}`}
-                  </Button>
-                )}
-                <Button variant="outline" size="sm" disabled={provider.connecting} onClick={provider.retry}>Check again</Button>
-              </div>
-            } />
+            <Notice title={name + ' is unavailable'} text={provider.error} action={<ProviderActions name={name} provider={provider} />} />
           ) : provider.loading && !busy ? <Spinner /> : isClaude && !claude ? null : isClaude && claude && !ready ? (
             <Notice title="Claude Code is not ready" text={claude.message} action={<Button variant="outline" size="sm" onClick={onCheckClaude}>Check again</Button>} />
           ) : gone ? (
@@ -153,18 +139,6 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
         </div></div>
       </div>
       {beside && <SideTimeline entries={entries} live={live} onPick={pick} onTimeline={onTimeline} />}
-    </div>
-  )
-}
-
-function Notice({ title, text, action, live, meter }: { title: string; text: string; action?: React.ReactNode; live?: boolean; meter?: React.ReactNode }) {
-  return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-3 py-2.5">
-      <div className="min-w-56 flex-1">
-        <p className="flex items-center gap-2 text-sm font-medium">{live && <LiveDot />}{title}</p>
-        <p className="text-sm text-muted-foreground">{text}</p>
-      </div>
-      {(action || meter) && <div className="flex flex-wrap items-center gap-2">{meter}{action}</div>}
     </div>
   )
 }
@@ -234,10 +208,10 @@ const TurnView = memo(function TurnView({ turn, sessionId, live, mode, onMode }:
   return (
     <>
       <MessageScrollerItem messageId={turn.id} scrollAnchor>
-        <Message align="end">
+        <Message data-align="end">
           <MessageContent>
             {turn.images > 0 && <span className="inline-flex items-center gap-1 text-xs text-subtle"><ImageIcon className="size-3" />{count(turn.images, 'image')}</span>}
-            <Bubble variant="muted" align="end"><BubbleContent className="text-base leading-6 whitespace-pre-wrap wrap-break-word">{turn.prompt}</BubbleContent></Bubble>
+            <Bubble><BubbleContent className="text-base leading-6 whitespace-pre-wrap wrap-break-word">{turn.prompt}</BubbleContent></Bubble>
           </MessageContent>
         </Message>
       </MessageScrollerItem>
@@ -268,7 +242,7 @@ function group(blocks: ChatBlock[]): (ChatBlock | StepBlock[])[] {
 }
 
 const answer = (sessionId: string, blockId: string, value: ChatAnswer) =>
-  void api.answerChat(sessionId, blockId, value).catch((e) => toast.add({ title: 'Your answer was not sent', description: errorText(e), type: 'error' }))
+  void attempt('Your answer was not sent', () => api.answerChat(sessionId, blockId, value))
 
 function BlockView({ block, sessionId, live, mode, onMode }: { block: ChatBlock; sessionId: string; live: boolean; mode: ChatMode; onMode: (mode: ChatMode) => void }) {
   if (block.type === 'text') return <Markdown className="text-base leading-6">{block.text}</Markdown>

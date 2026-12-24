@@ -1,6 +1,6 @@
 import type { PlanDoc } from './plan'
-import type { ContextUse, PlanLimits, ProviderLimits, TokenUse, UsageRow, T3Summary } from './usage'
-import type { ChatAnswer, ChatEvent, ChatImage, ChatModel, ChatOptions, ChatSnapshot, Elsewhere } from './chat'
+import type { ContextUse, ProviderLimits, TokenUse, UsageRow, T3Summary } from './usage'
+import type { AgentId, ChatAnswer, ChatEvent, ChatImage, ChatModel, ChatOptions, ChatSnapshot, Elsewhere } from './chat'
 
 /**
  * How we know something happened.
@@ -237,7 +237,7 @@ export const NO_PROJECT = 'No project folder'
 export type SyncState = 'live' | 'synced' | 'syncing' | 'archived' | 'error'
 
 /** Coding agents whose sessions Buildlog shows. */
-export type SessionApp = 'claude' | 'antigravity' | 'chatgpt'
+export type SessionApp = AgentId
 export const APP_NAMES: Record<SessionApp, string> = { claude: 'Claude Code', antigravity: 'Antigravity', chatgpt: 'ChatGPT' }
 
 export interface SessionSummary {
@@ -616,13 +616,11 @@ export interface BuildlogApi {
   restoreDeleted(): Promise<void>
   listEntries(sessionId: string): Promise<EntrySummary[]>
   getEntry(sessionId: string, entryId: string): Promise<EntryDetail | null>
-  /** The tokens of every request, each counted once. */
   getT3Usage(): Promise<T3Summary | null>
+  /** The tokens of every request, each counted once. */
   getUsage(): Promise<UsageRow[]>
   /** The tokens one session used, counted as on the Usage page. */
   getSessionTokens(sessionId: string): Promise<number>
-  /** Your Claude plan's limits, as Claude Code last passed them on. */
-  getPlanLimits(): Promise<PlanLimits | null>
   /** Every agent's limits as last known. Newer ones follow through `onProviderLimits`. */
   getProviderLimits(): Promise<ProviderLimits>
   search(query: string): Promise<SessionMatch[]>
@@ -642,7 +640,6 @@ export interface BuildlogApi {
   generateDoc(sessionId: string, jobId: string): Promise<void>
   listQuestions(sessionId: string): Promise<Question[]>
   ask(sessionId: string, question: string, jobId: string): Promise<void>
-  clearQuestions(sessionId: string): Promise<void>
   cancelAi(jobId: string): Promise<void>
   exportSession(sessionId: string, format: 'markdown' | 'json'): Promise<string | null>
   projectTimeline(projectId: string): Promise<ProjectEntry[]>
@@ -673,10 +670,10 @@ export interface BuildlogApi {
   exportStory(storyId: string, options: StoryExport): Promise<string | null>
   /** Every chat this app run has had, with what Claude has said so far. */
   listChats(): Promise<ChatSnapshot[]>
-  /** Starts Claude in a project folder. Returns the new session's id. */
   providerStatus(agent: SessionApp): Promise<ProviderStatus>
   connectProvider(agent: SessionApp): Promise<ProviderStatus>
   providerModels(agent: SessionApp): Promise<ChatModel[]>
+  /** Starts Claude in a project folder. Returns the new session's id. */
   startChat(projectPath: string, prompt: string, images: ChatImage[], options: ChatOptions, agent?: SessionApp): Promise<string>
   sendChat(sessionId: string, prompt: string, images: ChatImage[], options: ChatOptions): Promise<void>
   answerChat(sessionId: string, blockId: string, answer: ChatAnswer): Promise<void>
@@ -687,7 +684,6 @@ export interface BuildlogApi {
   /** Asks for a folder to start a new session in. */
   chooseFolder(): Promise<string | null>
   onChatEvent(listener: (event: ChatEvent) => void): () => void
-  onPlanLimits(listener: (limits: PlanLimits) => void): () => void
   /** Only the agents that have something new. */
   onProviderLimits(listener: (limits: ProviderLimits) => void): () => void
   onChanged(listener: (sessionIds: string[]) => void): () => void
