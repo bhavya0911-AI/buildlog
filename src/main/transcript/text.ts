@@ -1,6 +1,6 @@
 import type { Point, PointKind } from '@shared/types'
 
-export interface PromptText {
+interface PromptText {
   text: string
   kind: 'prompt' | 'shell' | 'command'
   images: number
@@ -101,6 +101,32 @@ export function clip(text: string, limit: number): string {
   const cut = text.slice(0, limit)
   return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), limit * 0.7)).replace(/[\s,;:.–—-]+$/, '')}…`
 }
+
+const two = (n: number) => String(n).padStart(2, '0')
+export const clock = (ts: number) => `${two(new Date(ts).getHours())}:${two(new Date(ts).getMinutes())}`
+export const stamp = (ts: number) => {
+  const d = new Date(ts)
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${clock(ts)}`
+}
+
+/** Groups neighbours so that the texts of each group fit in `limit` characters with a blank line between them. */
+export function fill<T>(items: T[], limit: number, text: (item: T) => string): T[][] {
+  const groups: T[][] = []
+  let used = Infinity
+  for (const item of items) {
+    const size = text(item).length + 2
+    if (used + size > limit) {
+      groups.push([])
+      used = 0
+    }
+    groups.at(-1)!.push(item)
+    used += size
+  }
+  return groups
+}
+
+/** A request's opening words, for a session without a title of its own. */
+export const titleFrom = (prompt: string): string => clip(prompt.replace(/\s+/g, ' ').trim(), 80)
 
 const POINT_RULES: [PointKind, RegExp][] = [
   ['fix', /\b(?:fix(?:ed|es)|resolved|corrected|repaired|no longer|(?:did|does|was|were) (?:nothing|not|n[o']t)\b.{3,160}\bnow\b|(?:didn't|doesn't|wasn't|weren't|couldn't)\b.{3,160}\bnow\b|stopped .{3,40} from|the (?:bug|cause|problem) was)\b/i],

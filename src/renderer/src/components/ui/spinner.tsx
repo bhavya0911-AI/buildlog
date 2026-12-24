@@ -1,10 +1,4 @@
-import { cn } from "cn"
 import { Loader2Icon } from "lucide-react"
+import { part } from "@/lib/part"
 
-function Spinner({ className, ...props }: React.ComponentProps<"svg">) {
-  return (
-    <Loader2Icon data-slot="spinner" role="status" aria-label="Loading" className={cn("size-4 animate-spin", className)} {...props} />
-  )
-}
-
-export { Spinner }
+export const Spinner = part(Loader2Icon, "spinner", "size-4 animate-spin", { role: "status", "aria-label": "Loading" })

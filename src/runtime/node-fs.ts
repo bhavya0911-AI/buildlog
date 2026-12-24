@@ -29,10 +29,13 @@ export const realpathSync = Object.assign((path: string) => host.realpath(path),
 /* ------------------------------------------------------------------ watching */
 
 export interface FSWatcher { close(): void; on(event: 'error', listener: () => void): void }
-const watching = new Map<number, () => void>()
-;(globalThis as any).__watch = (id: number) => watching.get(id)?.()
+type Listener = (event: 'change', name: string | null) => void
+const watching = new Map<number, Listener>()
+;(globalThis as any).__watch = (id: number, names: string) => {
+  for (const name of names ? names.split('\n') : [null]) watching.get(id)?.('change', name)
+}
 
-export function watch(path: string, _options: { recursive: true }, changed: () => void): FSWatcher {
+export function watch(path: string, _options: { recursive: true }, changed: Listener): FSWatcher {
   const id = host.watch(path)
   watching.set(id, changed)
   return {

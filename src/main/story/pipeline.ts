@@ -3,10 +3,12 @@ import { citationList, countWords, joinSections, splitSections } from '@shared/s
 import type { ProjectSummary, SessionSummary, Story, StoryAnalysis, StoryCheck, StoryDocKind, StoryEstimate, StoryOptions, StoryProgress, StorySetup, StorySource } from '@shared/types'
 import type { AiJobs } from '../ai/jobs'
 import type { Store, StoryData } from '../db'
+import { errorText } from '@shared/error'
 import { redact } from '@shared/redact'
+import { fill, stamp } from '../transcript/text'
 import { analysisText, eventLine, joinAnalyses, orderEvents, parseReply, plainText, readConnections, readEvents, type Reading } from './analyse'
 import { applyIssues, claimedWork, groupSections, sectionsOf, tidyDocument, unknownQuotes, type DocSection } from './check'
-import { buildHistory, findCandidates, findGaps, findLostSessions, fingerprint, outline, sourceText, stamp, toChunks, type Chunk, type StoryHistory, type StoryRequest } from './collect'
+import { buildHistory, findCandidates, findGaps, fingerprint, outline, sourceText, toChunks, type Chunk, type StoryHistory, type StoryRequest } from './collect'
 import { CASE_SYSTEM, CHECK_SYSTEM, CONNECT_SYSTEM, EVENTS_SYSTEM, INTERVIEW_SYSTEM, JOURNEY_SYSTEM, SECTION_SYSTEM } from './prompts'
 
 interface Run {
@@ -52,10 +54,16 @@ async function askJson<T>(run: Run, system: string, input: string, read: (reply:
   try {
     return { value: read(parseReply(first.text)), model: first.model }
   } catch (error) {
-    const second = await run(system, `${input}\n\nYour last reply could not be used: ${error instanceof Error ? error.message : error} Reply again with the complete JSON object only.`)
+    const second = await run(system, `${input}\n\nYour last reply could not be used: ${errorText(error)} Reply again with the complete JSON object only.`)
     return { value: read(parseReply(second.text)), model: second.model }
   }
 }
+
+const tag = (name: string, text: string | false | undefined) => text && `<${name}>\n${text}\n</${name}>`
+const paragraphs = (...parts: (string | false | 0 | undefined)[]) => parts.filter(Boolean).join('\n\n')
+const bullets = (list: string[]) => list.map((item) => `- ${item}`).join('\n')
+const numbers = (refs: number[]) => refs.map((n) => `#${n}`).join(', ')
+const numbersOf = (history: StoryHistory) => new Set(history.requests.map((r) => r.ref.n))
 
 export class StoryJobs {
   constructor(private readonly store: Store, private readonly ai: AiJobs, private readonly roots: () => string[]) {}
@@ -71,9 +79,7 @@ export class StoryJobs {
       const chosen = new Set(last.data.sessionIds)
       for (const c of candidates) if (offered.has(c.sessionId)) c.selected = chosen.has(c.sessionId)
     }
-    const sessions = all.flatMap((p) => p.sessions)
-    const gaps = findGaps(this.store, project.sessions, all, findLostSessions(this.roots(), project, new Set([...sessions.map((s) => s.id), ...this.store.deletedSessions()])))
-    return { candidates, gaps, context: last?.data.context ?? '', includeInterview: last ? this.store.storyDocs(last.id).some((d) => d.kind === 'interview') : true, hasStory: !!last }
+    return { candidates, gaps: findGaps(this.store, project.sessions, all, project, this.roots()), context: last?.data.context ?? '', includeInterview: last ? this.store.storyDocs(last.id).some((d) => d.kind === 'interview') : true, hasStory: !!last }
   }
 
   private static chunkKey = (chunk: Chunk) => fingerprint(EVENTS_SYSTEM, chunk.text)
@@ -97,15 +103,14 @@ export class StoryJobs {
     return this.ai.job(jobId, async (signal) => {
       const run = this.runner(signal)
       const report = (progress: StoryProgress) => this.ai.emit({ jobId, type: 'progress', progress })
-      const everything = all.flatMap((p) => p.sessions)
-      const sessions = everything.filter((s) => options.sessionIds.includes(s.id))
+      const sessions = all.flatMap((p) => p.sessions).filter((s) => options.sessionIds.includes(s.id))
       const history = buildHistory(this.store, sessions)
       if (!history.requests.length) throw new Error('The sessions you picked have no requests to read.')
-      const gaps = findGaps(this.store, sessions, all, findLostSessions(this.roots(), project, new Set([...everything.map((s) => s.id), ...this.store.deletedSessions()])))
+      const gaps = findGaps(this.store, sessions, all, project, this.roots())
       const context = redact(options.context.trim())
 
       const { events, unread } = await this.read(run, history, options.readAgain, report)
-      if (unread.length) gaps.push(`Claude’s notes do not mention ${unread.length === 1 ? 'request' : 'requests'} ${unread.map((n) => `#${n}`).join(', ')}, even after a second look.`)
+      if (unread.length) gaps.push(`Claude’s notes do not mention ${unread.length === 1 ? 'request' : 'requests'} ${numbers(unread)}, even after a second look.`)
       const { analysis, model } = await this.connect(run, project, history, events, options.readAgain, report)
 
       const kinds: StoryDocKind[] = options.includeInterview ? ['journey', 'case', 'interview'] : ['journey', 'case']
@@ -140,6 +145,15 @@ export class StoryJobs {
     return Object.assign((system: string, input: string) => this.ai.claude({ system, input, signal: both, onText: () => {} }), { stop: () => inner.abort() })
   }
 
+  /** The answer given earlier to the same question, unless it is asked again on purpose. */
+  private async remembered<T>(key: string, again: boolean, ask: () => Promise<T>): Promise<T> {
+    const saved = again ? null : this.store.remembered(key)
+    if (saved) return JSON.parse(saved) as T
+    const answer = await ask()
+    this.store.remember(key, JSON.stringify(answer))
+    return answer
+  }
+
   /** Step 1: every request is read in full, part by part. Nothing moves on until each one is accounted for. */
   private async read(run: Run, history: StoryHistory, again: boolean, report: (p: StoryProgress) => void) {
     const requests = new Map(history.requests.map((r) => [r.ref.n, r]))
@@ -148,9 +162,7 @@ export class StoryJobs {
     report({ stage: 'read', done, total: chunks.length })
     const readings = await pool(run, chunks, async (chunk) => {
       const key = StoryJobs.chunkKey(chunk)
-      const known = again ? null : this.store.remembered(key)
-      const reading: Reading = known ? JSON.parse(known) : await this.readChunk(run, chunk, history.requests, requests)
-      if (!known) this.store.remember(key, JSON.stringify(reading))
+      const reading = await this.remembered(key, again, () => this.readChunk(run, chunk, history.requests, requests))
       report({ stage: 'read', done: ++done, total: chunks.length })
       return reading
     })
@@ -161,7 +173,7 @@ export class StoryJobs {
   private async readChunk(run: Run, chunk: Chunk, all: StoryRequest[], requests: ReadonlyMap<number, StoryRequest>): Promise<Reading> {
     const ask = (part: Chunk) => {
       const others = outline(all, new Set(part.refs))
-      return askJson(run, EVENTS_SYSTEM, `${others ? `<outline_of_the_rest>\n${others}\n</outline_of_the_rest>\n\n` : ''}<history>\n${part.text}\n</history>\n\nNote the events in requests ${part.refs.map((n) => `#${n}`).join(', ')}.`, (reply) => readEvents(reply, part.refs, requests))
+      return askJson(run, EVENTS_SYSTEM, paragraphs(tag('outline_of_the_rest', others), tag('history', part.text), `Note the events in requests ${numbers(part.refs)}.`), (reply) => readEvents(reply, part.refs, requests))
     }
     const attempt = async (part: Chunk): Promise<Reading> => {
       try {
@@ -170,44 +182,33 @@ export class StoryJobs {
         // A reply that keeps breaking off is usually too long. Two halves are easier than one whole.
         if (isAbort(error) || part.refs.length < 2 || !(error instanceof SyntaxError || /JSON/.test(String(error)))) throw error
         const half = Math.ceil(part.refs.length / 2)
-        const [a, b] = [part.refs.slice(0, half), part.refs.slice(half)].map((refs) => ({ refs, text: refs.map((n) => requests.get(n)!.text).join('\n\n') }))
-        return merge(await attempt(a!), await attempt(b!))
+        return merge(await attempt(only(part.refs.slice(0, half))), await attempt(only(part.refs.slice(half))))
       }
     }
+    const only = (refs: number[]): Chunk => ({ refs, text: refs.map((n) => requests.get(n)!.text).join('\n\n') })
     const merge = (a: Reading, b: Reading): Reading => ({ events: [...a.events, ...b.events], covered: [...new Set([...a.covered, ...b.covered])] })
     const first = await attempt(chunk)
     const missed = chunk.refs.filter((n) => !first.covered.includes(n))
     if (!missed.length) return first
-    return merge(first, await attempt({ refs: missed, text: missed.map((n) => requests.get(n)!.text).join('\n\n') }))
+    return merge(first, await attempt(only(missed)))
   }
 
   /** Step 2: events from every session are grouped into milestones, and features are followed across them. */
   private async connect(run: Run, project: ProjectSummary, history: StoryHistory, events: ReturnType<typeof orderEvents>, again: boolean, report: (p: StoryProgress) => void): Promise<{ analysis: StoryAnalysis; model: string | null }> {
-    const batches: (typeof events)[] = []
-    let size = Infinity
-    for (const event of events) {
-      const length = eventLine(event).length + 2
-      if (size + length > CONNECT_LIMIT) {
-        batches.push([])
-        size = 0
-      }
-      batches.at(-1)!.push(event)
-      size += length
-    }
+    const batches = fill(events, CONNECT_LIMIT, eventLine)
     if (!batches.length) throw new Error('Claude found nothing in these sessions that tells how the project was built.')
-    const known = new Set(history.requests.map((r) => r.ref.n))
+    const known = numbersOf(history)
     let model: string | null = null
     const parts: Omit<StoryAnalysis, 'events'>[] = []
     for (const [index, batch] of batches.entries()) {
       report({ stage: 'connect', done: index, total: batches.length })
-      const earlier = parts.flatMap((p) => p.milestones.map((m) => `- ${m.title}: ${m.summary}`)).join('\n')
-      const input = [this.facts(project, history), batches.length > 1 && `This is part ${index + 1} of ${batches.length} of the events.`, earlier && `<earlier_milestones>\n${earlier}\n</earlier_milestones>`, `<events>\n${batch.map(eventLine).join('\n\n')}\n</events>`].filter(Boolean).join('\n\n')
-      const key = fingerprint(CONNECT_SYSTEM, input)
-      const saved = again ? null : this.store.remembered(key)
-      const reply = saved ? { value: JSON.parse(saved), model: null } : await askJson(run, CONNECT_SYSTEM, input, (r) => readConnections(r, batch, known))
-      if (!saved) this.store.remember(key, JSON.stringify(reply.value))
-      model ??= reply.model
-      parts.push(reply.value)
+      const earlier = bullets(parts.flatMap((p) => p.milestones.map((m) => `${m.title}: ${m.summary}`)))
+      const input = paragraphs(this.facts(project, history), batches.length > 1 && `This is part ${index + 1} of ${batches.length} of the events.`, tag('earlier_milestones', earlier), tag('events', batch.map(eventLine).join('\n\n')))
+      parts.push(await this.remembered(fingerprint(CONNECT_SYSTEM, input), again, async () => {
+        const reply = await askJson(run, CONNECT_SYSTEM, input, (r) => readConnections(r, batch, known))
+        model ??= reply.model
+        return reply.value
+      }))
     }
     report({ stage: 'connect', done: batches.length, total: batches.length })
     return { analysis: joinAnalyses(parts, events), model }
@@ -222,25 +223,23 @@ export class StoryJobs {
     return `Project folder name: ${project.name}\nFirst request: ${stamp(refs[0]!.ts)}\nLast request: ${stamp(refs.at(-1)!.ts)}\nRequests: ${refs.length}\nSessions: ${list.length}\n${list.join('\n')}`
   }
 
-  private material(project: ProjectSummary, history: StoryHistory, analysis: StoryAnalysis, context: string, gaps: string[]): string {
-    return [
-      `<facts>\n${this.facts(project, history)}\n</facts>`,
-      context && `<added_by_the_person>\n${context}\n</added_by_the_person>\nThe person wrote this themselves. It is true. Use it where it helps, without a reference.`,
-      gaps.length && `<missing_from_the_history>\n${gaps.map((g) => `- ${g}`).join('\n')}\n</missing_from_the_history>`,
-      `<analysis>\n${analysisText(analysis)}\n</analysis>`,
-    ].filter(Boolean).join('\n\n')
+  private material(project: ProjectSummary, history: StoryHistory, analysis: StoryAnalysis, context: string, gaps: string[], note = '\nThe person wrote this themselves. It is true. Use it where it helps, without a reference.'): string {
+    return paragraphs(
+      tag('facts', this.facts(project, history)), context && tag('added_by_the_person', context) + note,
+      gaps.length && tag('missing_from_the_history', bullets(gaps)), tag('analysis', analysisText(analysis)),
+    )
   }
 
   /** Step 3: each document is written from the analysis. */
   private async write(run: Run, kind: StoryDocKind, project: ProjectSummary, history: StoryHistory, analysis: StoryAnalysis, context: string, gaps: string[]) {
-    const known = new Set(history.requests.map((r) => r.ref.n))
+    const known = numbersOf(history)
     const { system, task } = WRITERS[kind]
     const input = `${this.material(project, history, analysis, context, gaps)}\n\n${task}`
     const first = await run(system, input)
     let markdown = tidyDocument(first.text, known)
     const length = countWords(markdown)
     if (kind === 'case' && length > 1_180) {
-      const shorter = await run(system, `${input}\n\n<draft>\n${markdown}\n</draft>\n\nThis draft is ${length} words. Cut it to between 800 and 1,050 by dropping the least important points, not by squeezing every sentence. Reply with the whole document.`)
+      const shorter = await run(system, paragraphs(input, tag('draft', markdown), `This draft is ${length} words. Cut it to between 800 and 1,050 by dropping the least important points, not by squeezing every sentence. Reply with the whole document.`))
       const next = tidyDocument(shorter.text, known)
       if (countWords(next) > 350 && countWords(next) < length) markdown = next
     }
@@ -249,28 +248,25 @@ export class StoryJobs {
 
   /** Step 4: every section is compared with the requests it cites. Clear mistakes are corrected, doubtful ones are flagged. */
   private async check(run: Run, docs: { kind: StoryDocKind; markdown: string }[], history: StoryHistory, analysis: StoryAnalysis, context: string, about: { project: ProjectSummary; gaps: string[] }, report?: (p: StoryProgress) => void) {
-    const known = new Set(history.requests.map((r) => r.ref.n))
+    const known = numbersOf(history)
     const sizes = new Map(history.requests.map((r) => [r.ref.n, r.text.length]))
     const corpus = plainText([...history.requests.map((r) => r.text), context].join('\n'))
     const groups = docs.flatMap((d) => groupSections(sectionsOf(d.kind, d.markdown), (n) => sizes.get(n) ?? 0, SOURCE_LIMIT))
-    const notes = analysisText(analysis)
+    const material = this.material(about.project, history, analysis, context, about.gaps, '')
     let done = 0
     report?.({ stage: 'check', done, total: groups.length })
     const results = await pool(run, groups, async (group) => {
       const refs = new Set(group.flatMap((s) => s.refs))
       const doubtful = group.flatMap((s) => unknownQuotes(s.text, corpus))
       const claims = group.flatMap((s) => claimedWork(s.text))
-      const input = [
-        `<facts>\n${this.facts(about.project, history)}\n</facts>`,
-        context && `<added_by_the_person>\n${context}\n</added_by_the_person>`,
-        about.gaps.length && `<missing_from_the_history>\n${about.gaps.map((g) => `- ${g}`).join('\n')}\n</missing_from_the_history>`,
-        `<analysis>\n${notes}\n</analysis>`,
-        `<sources>\n${sourceText(history.requests, refs, SOURCE_LIMIT)}\n</sources>`,
-        `<document>\n${group.map((s, i) => `<section number="${i + 1}">\n${s.text}\n</section>`).join('\n')}\n</document>`,
-        doubtful.length && `These quotations are not in the history word for word. Report each one and, in the fix, put it in plain words without quotation marks:\n${doubtful.map((q) => `- ${q}`).join('\n')}`,
-        claims.length && `These sentences say that I did hands-on work. Look each one up. Where Claude did it, report it and fix who did what:\n${claims.map((c) => `- ${c}`).join('\n')}`,
+      const input = paragraphs(
+        material,
+        tag('sources', sourceText(history.requests, refs, SOURCE_LIMIT)),
+        tag('document', group.map((s, i) => `<section number="${i + 1}">\n${s.text}\n</section>`).join('\n')),
+        doubtful.length && `These quotations are not in the history word for word. Report each one and, in the fix, put it in plain words without quotation marks:\n${bullets(doubtful)}`,
+        claims.length && `These sentences say that I did hands-on work. Look each one up. Where Claude did it, report it and fix who did what:\n${bullets(claims)}`,
         'Check the document.',
-      ].filter(Boolean).join('\n\n')
+      )
       const { value } = await askJson(run, CHECK_SYSTEM, input, (reply) => {
         if (!Array.isArray(reply.issues)) throw new Error('The JSON has no "issues" list.')
         return applyIssues(group, reply, known)
@@ -367,19 +363,19 @@ export class StoryJobs {
       const history = this.history(project, all, data)
       const known = new Set(data.refs.map((r) => r.n))
       const refs = sectionsOf(kind, before.text)[0]?.refs ?? []
-      const input = [
+      const input = paragraphs(
         this.material(project, history, data.analysis, data.context, data.gaps),
-        refs.length && `<original_requests>\n${sourceText(history.requests, refs, SOURCE_LIMIT)}\n</original_requests>`,
-        `<document>\n${doc.markdown.trim()}\n</document>`, `<section_to_rewrite>\n${before.text}\n</section_to_rewrite>`,
-        instruction.trim() ? `<instruction_from_the_person>\n${redact(instruction.trim())}\n</instruction_from_the_person>` : 'The person wants a better version of this section.',
-      ].filter(Boolean).join('\n\n')
+        refs.length && tag('original_requests', sourceText(history.requests, refs, SOURCE_LIMIT)),
+        tag('document', doc.markdown.trim()), tag('section_to_rewrite', before.text),
+        tag('instruction_from_the_person', redact(instruction.trim())) || 'The person wants a better version of this section.',
+      )
       const reply = await run(SECTION_SYSTEM, input)
       const sections = splitSections(tidyDocument(reply.text, known))
       // Only the section that was asked for, even if more came back.
       let text = (sections.find((s) => s.heading === before.heading) ?? sections.find((s) => (s.heading === null) === (before.heading === null)) ?? sections[0])?.text
       if (!text) throw new Error('Claude sent back an empty section. Nothing was changed.')
       let checks: StoryCheck[] = []
-      const context = [data.context, instruction, doc.editedAt ? `The person has edited this document by hand. Facts in their version of the section are true:\n${before.text}` : ''].filter(Boolean).join('\n\n')
+      const context = paragraphs(data.context, instruction, !!doc.editedAt && `The person has edited this document by hand. Facts in their version of the section are true:\n${before.text}`)
       try {
         const checked = await this.check(run, [{ kind, markdown: text }], history, data.analysis, context, { project, gaps: data.gaps })
         text = checked.docs[0]!.markdown.trim() || text

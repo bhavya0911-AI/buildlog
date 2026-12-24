@@ -1,31 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpRightIcon, CheckIcon, ChevronRightIcon, ClipboardCopyIcon, FolderOpenIcon, FolderPlusIcon, ListFilterIcon, PencilIcon, PlayIcon, PlusIcon, SearchIcon, Trash2Icon, XIcon } from 'lucide-react'
+import { ArrowUpRightIcon, CheckIcon, ChevronRightIcon, ClipboardCopyIcon, FolderOpenIcon, FolderPlusIcon, ListFilterIcon, PencilIcon, PlayIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
+import { InputGroup, InputGroupInput } from '@/components/ui/input-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { toast } from '@/components/ui/toast'
-import { Message } from '@/components/home'
+import { Blank, Choice, Message, SearchField } from '@/components/pieces'
 import { copyForClaude } from '@/components/project/plan-copy'
 import { TitleBar, TitleBarRow } from '@/components/title-bar'
-import { errorText } from '@/hooks/use-ai-job'
+import { attempt, done as succeeded, undoable } from '@/lib/notify'
 import { ago, count, date, fullDate, middleTruncate, whole } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { addTaskToDoc, EMPTY_PLAN, itemDetails, itemTitle, matchingTask, planRequest, planTasks, restoreDoneInDoc, toggleTaskInDoc, updateTaskInDoc, type DoneItem, type PlanDoc, type PlanTaskItem } from '@shared/plan'
 import { NO_PROJECT, type ProjectPlan, type ProjectSummary } from '@shared/types'
 
-interface PlansPageProps {
+interface Handlers {
+  onOpenProjectPlan: (projectId: string) => void
+  onStartWithPlan: (target: { projectId: string; folder: string; draft: string }) => void
+}
+interface PlansPageProps extends Handlers {
   plans: ProjectPlan[] | null
   error: string | null
   projects: ProjectSummary[] | null
-  onOpenProjectPlan: (projectId: string) => void
-  onStartWithPlan: (target: { projectId: string; folder: string; draft: string }) => void
 }
 
 export function PlansPage({ plans, error, projects, onOpenProjectPlan, onStartWithPlan }: PlansPageProps) {
@@ -35,11 +35,8 @@ export function PlansPage({ plans, error, projects, onOpenProjectPlan, onStartWi
   const [newName, setNewName] = useState('')
   const [focusId, setFocusId] = useState<string | null>(null)
   // Undo survives a filtered card disappearing, but must not interrupt the project editor.
-  const undoToasts = useRef(new Set<string>())
-  useEffect(() => {
-    const active = undoToasts.current
-    return () => { for (const id of active) toast.close(id) }
-  }, [])
+  const [undoToasts] = useState(() => new Set<string>())
+  useEffect(() => () => undoToasts.forEach((id) => toast.close(id)), [undoToasts])
   const newNameInput = useRef<HTMLInputElement>(null)
 
   const existingWithoutPlan = useMemo(() => {
@@ -53,49 +50,40 @@ export function PlansPage({ plans, error, projects, onOpenProjectPlan, onStartWi
     done: plan.doc.attrs?.done ?? [],
   })), [plans])
 
-  const totalOpen = useMemo(() => parsed.reduce((sum, p) => sum + p.tasks.filter((t) => !t.checked).length, 0), [parsed])
+  const totalOpen = parsed.reduce((sum, p) => sum + p.tasks.filter((t) => !t.checked).length, 0)
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
 
-  const shown = useMemo(() => parsed.filter(({ plan, tasks, done }) => {
+  const shown = parsed.filter(({ plan, tasks, done }) => {
     if (filter === 'unmapped' && plan.mapped) return false
-    const openTasks = tasks.filter((t) => !t.checked)
-    if (filter === 'open' && !openTasks.length && plan.projectId !== focusId) return false
+    if (filter === 'open' && tasks.every((t) => t.checked) && plan.projectId !== focusId) return false
     if (!words.length) return true
-    const haystack = [
-      plan.projectName,
-      plan.projectPath ?? '',
-      ...tasks.flatMap((t) => [t.title, t.details, t.heading ?? '', ...t.within]),
-      ...done.map((d) => itemTitle(d.item)),
-    ].join(' ').toLowerCase()
-    return words.every((w) => haystack.includes(w))
-  }), [parsed, filter, words, focusId])
+    const text = [plan.projectName, plan.projectPath, ...tasks.flatMap((t) => [t.title, t.details, t.heading, ...t.within]), ...done.map((d) => itemTitle(d.item))].join(' ').toLowerCase()
+    return words.every((w) => text.includes(w))
+  })
 
-  const createDraft = async (e?: React.FormEvent) => {
-    e?.preventDefault()
-    const clean = newName.trim()
-    if (!clean) return
-    try {
-      const created = await window.buildlog.createDraftPlan(clean)
-      setNewName('')
-      setCreating(false)
-      setQuery('')
-      setFilter('all')
-      setFocusId(created.projectId)
-    } catch (err) {
-      toast.add({ title: 'Could not create project plan', description: errorText(err), type: 'error' })
-    }
+  const reveal = (id: string) => {
+    setQuery('')
+    setFilter('all')
+    setFocusId(id)
   }
-
-  const startExistingPlan = async (project: ProjectSummary) => {
-    try {
-      await window.buildlog.savePlan(project.id, EMPTY_PLAN, null)
-      setQuery('')
-      setFilter('all')
-      setFocusId(project.id)
-    } catch (err) {
-      toast.add({ title: 'Could not open plan', description: errorText(err), type: 'error' })
-    }
+  const startCreating = () => {
+    setCreating(true)
+    setTimeout(() => newNameInput.current?.focus(), 0)
   }
+  const stopCreating = () => {
+    setCreating(false)
+    setNewName('')
+  }
+  const createDraft = () => attempt('Could not create project plan', async () => {
+    const { projectId } = await window.buildlog.createDraftPlan(newName.trim())
+    stopCreating()
+    reveal(projectId)
+  })
+  const startExistingPlan = (project: ProjectSummary) => attempt('Could not open plan', async () => {
+    await window.buildlog.savePlan(project.id, EMPTY_PLAN, null)
+    reveal(project.id)
+  })
+  const create = <Button size="sm" onClick={startCreating}><PlusIcon data-icon="inline-start" />New project plan</Button>
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -118,30 +106,14 @@ export function PlansPage({ plans, error, projects, onOpenProjectPlan, onStartWi
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            <Button size="sm" onClick={() => { setCreating(true); setTimeout(() => newNameInput.current?.focus(), 0) }}>
-              <PlusIcon data-icon="inline-start" />New project plan
-            </Button>
+            {create}
           </div>
         }
       />
       <TitleBarRow>
         <div className="flex flex-wrap items-center gap-2">
-          <InputGroup className="h-7 w-56">
-            <InputGroupAddon><SearchIcon /></InputGroupAddon>
-            <InputGroupInput
-              value={query}
-              aria-label="Filter plans and tasks"
-              placeholder="Filter plans and tasks"
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
-            />
-            {query && <InputGroupAddon align="inline-end"><InputGroupButton size="icon-xs" aria-label="Clear filter" onClick={() => setQuery('')}><XIcon /></InputGroupButton></InputGroupAddon>}
-          </InputGroup>
-          <ToggleGroup aria-label="Filter projects" variant="outline" size="sm" spacing={0} value={[filter]} onValueChange={(v) => v[0] && setFilter(v[0] as typeof filter)}>
-            <ToggleGroupItem value="open">Ready to work</ToggleGroupItem>
-            <ToggleGroupItem value="all">All plans</ToggleGroupItem>
-            <ToggleGroupItem value="unmapped">Unmapped</ToggleGroupItem>
-          </ToggleGroup>
+          <SearchField className="w-56" value={query} onChange={setQuery} label="Filter plans and tasks" clear="Clear filter" />
+          <Choice label="Filter projects" value={filter} onChange={setFilter} options={[['open', 'Ready to work'], ['all', 'All plans'], ['unmapped', 'Unmapped']]} />
         </div>
         <span className="text-xs text-muted-foreground tabular-nums">
           {plans ? `${whole(totalOpen)} open ${totalOpen === 1 ? 'task' : 'tasks'} across ${count(plans.length, 'project')}` : 'Loading…'}
@@ -151,7 +123,7 @@ export function PlansPage({ plans, error, projects, onOpenProjectPlan, onStartWi
       <div className="scroll-area min-h-0 flex-1 border-t">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-5 px-5 pt-5 pb-16 md:px-8">
           {creating && (
-            <form onSubmit={(e) => void createDraft(e)} className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
+            <form onSubmit={(e) => { e.preventDefault(); if (newName.trim()) void createDraft() }} className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
               <InputGroup className="min-w-56 flex-1">
                 <InputGroupInput
                   ref={newNameInput}
@@ -159,11 +131,11 @@ export function PlansPage({ plans, error, projects, onOpenProjectPlan, onStartWi
                   placeholder="Project name (you can map a folder later)…"
                   aria-label="New project plan name"
                   onChange={(e) => setNewName(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Escape' && (setCreating(false), setNewName(''))}
+                  onKeyDown={(e) => e.key === 'Escape' && stopCreating()}
                 />
               </InputGroup>
               <Button type="submit" size="sm" disabled={!newName.trim()}>Create</Button>
-              <Button type="button" variant="ghost" size="sm" onClick={() => { setCreating(false); setNewName('') }}>Cancel</Button>
+              <Button type="button" variant="ghost" size="sm" onClick={stopCreating}>Cancel</Button>
             </form>
           )}
 
@@ -174,23 +146,14 @@ export function PlansPage({ plans, error, projects, onOpenProjectPlan, onStartWi
               {Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-32 w-full rounded-xl" />)}
             </div>
           ) : shown.length === 0 ? (
-            <Empty className="min-h-80">
-              <EmptyHeader>
-                <EmptyMedia variant="icon"><ListFilterIcon /></EmptyMedia>
-                <EmptyTitle>{plans.length === 0 ? 'No project plans yet' : 'No matching tasks'}</EmptyTitle>
-                <EmptyDescription>
-                  {plans.length === 0
-                    ? 'Create a project plan here and start writing your checklist. You can map it to a folder whenever you are ready to build.'
-                    : filter === 'open'
-                      ? 'Nothing open right now. Switch to “All plans” or create a new project plan.'
-                      : 'Try clearing the search or filter.'}
-                </EmptyDescription>
-              </EmptyHeader>
-              <EmptyContent className="flex gap-2">
-                {plans.length > 0 && filter !== 'all' && <Button variant="outline" size="sm" onClick={() => { setFilter('all'); setQuery('') }}>Show all plans</Button>}
-                <Button size="sm" onClick={() => { setCreating(true); setTimeout(() => newNameInput.current?.focus(), 0) }}><PlusIcon data-icon="inline-start" />New project plan</Button>
-              </EmptyContent>
-            </Empty>
+            <Blank buttons="flex gap-2" icon={ListFilterIcon} title={plans.length === 0 ? 'No project plans yet' : 'No matching tasks'} text={
+              plans.length === 0 ? 'Create a project plan here and start writing your checklist. You can map it to a folder whenever you are ready to build.'
+                : filter === 'open' ? 'Nothing open right now. Switch to “All plans” or create a new project plan.'
+                : 'Try clearing the search or filter.'
+            }>
+              {plans.length > 0 && filter !== 'all' && <Button variant="outline" size="sm" onClick={() => { setFilter('all'); setQuery('') }}>Show all plans</Button>}
+              {create}
+            </Blank>
           ) : (
             shown.map(({ plan, tasks, done }) => (
               <ProjectPlanCard
@@ -198,7 +161,7 @@ export function PlansPage({ plans, error, projects, onOpenProjectPlan, onStartWi
                 plan={plan}
                 tasks={tasks}
                 done={done}
-                undoToasts={undoToasts.current}
+                undoToasts={undoToasts}
                 autoFocusAdd={plan.projectId === focusId}
                 onOpenProjectPlan={onOpenProjectPlan}
                 onStartWithPlan={onStartWithPlan}
@@ -211,14 +174,12 @@ export function PlansPage({ plans, error, projects, onOpenProjectPlan, onStartWi
   )
 }
 
-interface CardProps {
+interface CardProps extends Handlers {
   plan: ProjectPlan
   tasks: PlanTaskItem[]
   done: DoneItem[]
   undoToasts: Set<string>
   autoFocusAdd: boolean
-  onOpenProjectPlan: (projectId: string) => void
-  onStartWithPlan: (target: { projectId: string; folder: string; draft: string }) => void
 }
 
 function ProjectPlanCard({ plan, tasks, done, undoToasts, autoFocusAdd, onOpenProjectPlan, onStartWithPlan }: CardProps) {
@@ -236,118 +197,62 @@ function ProjectPlanCard({ plan, tasks, done, undoToasts, autoFocusAdd, onOpenPr
 
   const openTasks = tasks.filter((t) => !t.checked)
 
-  const save = async (next: PlanDoc, expected = plan.doc): Promise<boolean> => {
-    try {
-      await window.buildlog.savePlan(plan.projectId, next, expected)
-      return true
-    } catch (e) {
-      toast.add({ title: 'Could not save plan', description: errorText(e), type: 'error' })
-      return false
-    }
-  }
+  const save = (next: PlanDoc, expected = plan.doc) => attempt('Could not save plan', () => window.buildlog.savePlan(plan.projectId, next, expected))
 
   const toggle = async (task: PlanTaskItem) => {
     const now = Date.now()
     const doneId = `${now}-${Math.random().toString(36).slice(2, 8)}`
     const next = toggleTaskInDoc(plan.doc, task.id, now, doneId)
     if (!(await save(next))) return
-    const undo = async () => {
-      try {
-        const current = await window.buildlog.getPlan(plan.projectId)
-        if (!current) throw new Error('This plan was moved or deleted.')
-        if (task.depth === 0) {
-          if (current.attrs?.done?.some((d) => d.id === doneId)) await save(restoreDoneInDoc(current, doneId), current)
-        } else {
-          const match = JSON.stringify(current) === JSON.stringify(next)
-            ? task : matchingTask(planTasks(current), { ...task, checked: true })
-          if (!match) throw new Error('The subtask changed. Check its status in the project plan.')
-          await save(toggleTaskInDoc(current, match.id), current)
-        }
-      } catch (e) {
-        toast.add({ title: 'Could not undo completion', description: errorText(e), type: 'error' })
+    const undo = () => void attempt('Could not undo completion', async () => {
+      const current = await window.buildlog.getPlan(plan.projectId)
+      if (!current) throw new Error('This plan was moved or deleted.')
+      if (task.depth === 0) {
+        if (current.attrs?.done?.some((d) => d.id === doneId)) await save(restoreDoneInDoc(current, doneId), current)
+        return
       }
-    }
-    const id = toast.add({
-      onClose: () => { undoToasts.delete(id) },
-      title: `Completed “${task.title}”`,
-      type: 'success',
-      actionProps: {
-        children: 'Undo',
-        onClick: () => {
-          toast.close(id)
-          void undo()
-        },
-      },
+      const match = JSON.stringify(current) === JSON.stringify(next) ? task : matchingTask(planTasks(current), { ...task, checked: true })
+      if (!match) throw new Error('The subtask changed. Check its status in the project plan.')
+      await save(toggleTaskInDoc(current, match.id), current)
     })
+    const id = undoable(`Completed “${task.title}”`, undo, () => undoToasts.delete(id))
     undoToasts.add(id)
   }
 
-  const add = async (e?: React.FormEvent) => {
-    e?.preventDefault()
-    if (!newTask.trim()) return
-    const next = addTaskToDoc(plan.doc, newTask, showDetails ? newDetails : undefined)
-    if (!(await save(next))) return
+  const add = async () => {
+    if (!newTask.trim() || !(await save(addTaskToDoc(plan.doc, newTask, showDetails ? newDetails : undefined)))) return
     setNewTask('')
     setNewDetails('')
     setShowDetails(false)
   }
-
   const saveEdit = async (task: PlanTaskItem) => {
     if (!editTitle.trim() || !edit || task.id !== editingId) return
-    const next = updateTaskInDoc(plan.doc, task.id, editTitle, editDetails, edit.task.title)
-    if (!(await save(next))) return
-    setEdit(null)
+    if (await save(updateTaskInDoc(plan.doc, task.id, editTitle, editDetails, edit.task.title))) setEdit(null)
   }
-
-  const mapFolder = async (): Promise<ProjectPlan | null> => {
+  const mapFolder = async (): Promise<ProjectPlan | undefined> => {
     const folder = await window.buildlog.chooseFolder()
-    if (!folder) return null
-    try {
-      const mapped = await window.buildlog.mapPlanProject(plan.projectId, folder)
-      toast.add({ title: `Mapped plan to ${mapped.projectName}`, type: 'success' })
-      return mapped
-    } catch (e) {
-      toast.add({ title: 'Could not map folder', description: errorText(e), type: 'error' })
-      return null
-    }
+    if (!folder) return
+    let mapped: ProjectPlan | undefined
+    await attempt('Could not map folder', async () => {
+      mapped = await window.buildlog.mapPlanProject(plan.projectId, folder)
+      succeeded(`Mapped plan to ${mapped.projectName}`)
+    })
+    return mapped
   }
-
-  const launch = async (pickedIds: string[]) => {
-    const ids = new Set(pickedIds)
-    const sourceDoc = plan.doc
-    let targetId = plan.projectId
-    let targetName = plan.projectName
-    let folder = plan.projectPath
-    if (!plan.mapped || !folder) {
-      const mapped = await mapFolder()
-      if (!mapped || !mapped.projectPath) return
-      targetId = mapped.projectId
-      targetName = mapped.projectName
-      folder = mapped.projectPath
-    }
-    const draft = ids.size ? planRequest(targetName, sourceDoc, ids) : ''
-    onStartWithPlan({ projectId: targetId, folder, draft })
+  const launch = async (ids: string[]) => {
+    const target = plan.mapped && plan.projectPath ? plan : await mapFolder()
+    if (!target?.projectPath) return
+    onStartWithPlan({ projectId: target.projectId, folder: target.projectPath, draft: ids.length ? planRequest(target.projectName, plan.doc, new Set(ids)) : '' })
   }
-
   const renameDraft = async () => {
-    const clean = nameDraft.trim()
+    const name = nameDraft.trim()
     setRenaming(false)
-    if (!clean || clean === plan.projectName) return
-    try {
-      await window.buildlog.renamePlanProject(plan.projectId, clean)
-    } catch (e) {
-      toast.add({ title: 'Could not rename project', description: errorText(e), type: 'error' })
-    }
+    if (name && name !== plan.projectName) await attempt('Could not rename project', () => window.buildlog.renamePlanProject(plan.projectId, name))
   }
-
-  const deleteDraft = async () => {
-    try {
-      await window.buildlog.deleteDraftPlan(plan.projectId)
-      toast.add({ title: `Deleted draft plan “${plan.projectName}”`, type: 'success' })
-    } catch (e) {
-      toast.add({ title: 'Could not delete draft plan', description: errorText(e), type: 'error' })
-    }
-  }
+  const deleteDraft = () => attempt('Could not delete draft plan', async () => {
+    await window.buildlog.deleteDraftPlan(plan.projectId)
+    succeeded(`Deleted draft plan “${plan.projectName}”`)
+  })
 
   return (
     <section className="rounded-xl border bg-card text-card-foreground">
@@ -365,14 +270,10 @@ function ProjectPlanCard({ plan, tasks, done, undoToasts, autoFocusAdd, onOpenPr
                 className="rounded border bg-background px-2 py-0.5 text-base font-semibold outline-none focus:ring-2 focus:ring-ring"
               />
             </form>
-          ) : plan.mapped ? (
-            <button type="button" onClick={() => onOpenProjectPlan(plan.projectId)} className="inline-flex min-w-0 items-center gap-1.5 rounded-sm text-left text-base font-semibold hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-              <span className="truncate">{plan.projectName}</span>
-              <ArrowUpRightIcon className="size-3.5 shrink-0 text-subtle" />
-            </button>
           ) : (
-            <button type="button" onClick={() => { setNameDraft(plan.projectName); setRenaming(true) }} className="inline-flex min-w-0 items-center gap-1.5 rounded-sm text-left text-base font-semibold hover:underline focus-visible:ring-2 focus-visible:ring-ring" title="Click to rename draft plan">
+            <button type="button" title={plan.mapped ? undefined : 'Click to rename draft plan'} onClick={() => (plan.mapped ? onOpenProjectPlan(plan.projectId) : (setNameDraft(plan.projectName), setRenaming(true)))} className="inline-flex min-w-0 items-center gap-1.5 rounded-sm text-left text-base font-semibold hover:underline focus-visible:ring-2 focus-visible:ring-ring">
               <span className="truncate">{plan.projectName}</span>
+              {plan.mapped && <ArrowUpRightIcon className="size-3.5 shrink-0 text-subtle" />}
             </button>
           )}
           {!plan.mapped && <Badge variant="secondary">Draft · Unmapped</Badge>}
@@ -403,10 +304,7 @@ function ProjectPlanCard({ plan, tasks, done, undoToasts, autoFocusAdd, onOpenPr
               variant="ghost"
               size="icon-xs"
               aria-label={`Delete ${plan.projectName}`}
-              onClick={() => {
-                if (openTasks.length > 0 || done.length > 0) setConfirmingDelete(true)
-                else void deleteDraft()
-              }}
+              onClick={() => (openTasks.length > 0 || done.length > 0 ? setConfirmingDelete(true) : void deleteDraft())}
             >
               <Trash2Icon className="text-subtle" />
             </Button>
@@ -418,10 +316,9 @@ function ProjectPlanCard({ plan, tasks, done, undoToasts, autoFocusAdd, onOpenPr
         {openTasks.length > 0 && (
           <ul className="divide-y px-4">
             {openTasks.map((task) => {
-              const editing = editingId === task.id
               return (
                 <li key={task.id} className="group/task py-2.5" style={{ paddingLeft: task.depth ? `${task.depth * 1.25}rem` : undefined }}>
-                  {editing ? (
+                  {editingId === task.id ? (
                     <div className="flex flex-col gap-2">
                       <input
                         autoFocus
@@ -474,7 +371,7 @@ function ProjectPlanCard({ plan, tasks, done, undoToasts, autoFocusAdd, onOpenPr
           </ul>
         )}
 
-        <form onSubmit={(e) => void add(e)} className="flex flex-col gap-2 px-4 py-2.5">
+        <form onSubmit={(e) => { e.preventDefault(); void add() }} className="flex flex-col gap-2 px-4 py-2.5">
           <div className="flex items-center gap-2 rounded-md px-1 py-0.5 focus-within:ring-2 focus-within:ring-ring">
             <PlusIcon className="size-3.5 shrink-0 text-subtle" />
             <input

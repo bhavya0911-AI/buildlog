@@ -3,15 +3,15 @@ import { redact } from '@shared/redact'
 import { existsSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import type { SyncStatus } from '@shared/types'
+import { errorText } from '@shared/error'
+import { NO_PROJECT, type SyncStatus } from '@shared/types'
 import type { Store, SessionCursor } from '../db'
 import { finalizeEntry, projectKey, projectPath } from '../transcript/finalize'
 import { emptyState, PARSER_VERSION, TranscriptParser, type RawEntry } from '../transcript/parser'
 import { fingerprint, readRecords } from '../transcript/reader'
-import { clip } from '../transcript/text'
-import { NO_PROJECT } from '@shared/types'
+import { titleFrom } from '../transcript/text'
 import { findAntigravityRoots, findConversations, readConversation, readConversationList, type Conversation, type ConversationInfo } from './antigravity'
-import { findRoots, findTranscripts, pathFromFolder, type Root, type TranscriptFile } from './discover'
+import { findRoots, findTranscripts, pathFromFolder, Seen, type Root, type TranscriptFile } from './discover'
 
 export interface EngineOptions {
   home?: string
@@ -27,44 +27,56 @@ const DEBOUNCE = 250
 const WATCHING_POLL = 10
 const FALLBACK_POLL = 3
 
-const agentKey = (file: TranscriptFile) => JSON.stringify(Object.fromEntries(file.agents.map((a) => [a.id, `${a.size}:${a.mtimeMs}`])))
+const revisionOf = (file: { size: number; mtimeMs: number }) => `${file.size}:${file.mtimeMs}`
+const agentKey = (file: TranscriptFile) => JSON.stringify(Object.fromEntries(file.agents.map((a) => [a.id, revisionOf(a)])))
 const pause = () => new Promise<void>((done) => setImmediate(done))
+
+const isStale = (file: { path: string; size: number; mtimeMs: number }, cursor: SessionCursor | undefined, agents: string): boolean =>
+  !cursor || cursor.size !== file.size || cursor.mtime !== file.mtimeMs || cursor.path !== file.path || cursor.parser !== PARSER_VERSION || cursor.agents !== agents
 
 /** Keeps the local database in step with Claude Code's transcripts. Only ever reads them. */
 export class SyncEngine {
   private roots: Root[] = []
   private antigravity: Root[] = []
-  private t3?: Root
+  private t3!: Root
+  /** What T3 Code held at the last full scan. Its database is not watched, so a change to a transcript says nothing about it. */
+  private t3Seen: T3Conversation[] | null = null
   /** Antigravity helpers whose conversation is not known yet, by size and time, so they are not read again and again. */
   private orphans = new Map<string, string>()
+  private readonly seen = new Seen()
   private watchers = new Map<string, FSWatcher>()
   private watchFailed = false
   private poll: NodeJS.Timeout | null = null
   private pending: NodeJS.Timeout | null = null
   private running: Promise<void> | null = null
-  private again: { force: Set<string> } | null = null
+  private again: { force: Set<string>; full: boolean } | null = null
   private stopped = false
   private progress: SyncStatus['progress'] = null
   private phase: SyncStatus['phase'] = 'starting'
   private lastScanAt: number | null = null
+  private told = ''
   private readonly errors = new Map<string, string>()
 
   constructor(private readonly store: Store, private options: EngineOptions = {}) {}
 
   status(): SyncStatus {
     const watching = this.options.autoSync !== false && this.watchers.size > 0 && !this.watchFailed
-    return { phase: this.phase, mode: watching ? 'watching' : 'polling', pollSeconds: watching ? WATCHING_POLL : FALLBACK_POLL, roots: [...this.roots, ...this.antigravity, ...(this.t3?.exists ? [this.t3] : [])], lastScanAt: this.lastScanAt, progress: this.progress, errors: [...this.errors.values()] }
+    return { phase: this.phase, mode: watching ? 'watching' : 'polling', pollSeconds: watching ? WATCHING_POLL : FALLBACK_POLL, roots: [...this.roots, ...this.antigravity, ...(this.t3.exists ? [this.t3] : [])], lastScanAt: this.lastScanAt, progress: this.progress, errors: [...this.errors.values()] }
   }
 
   configure(options: Partial<EngineOptions>): Promise<void> {
     this.options = { ...this.options, ...options }
-    this.schedule()
-    return this.scan()
+    return this.start()
   }
 
-  async start(): Promise<void> {
-    this.schedule()
-    await this.scan()
+  /** Scans now, and again every few seconds after that. */
+  start(): Promise<void> {
+    if (this.poll) clearTimeout(this.poll)
+    this.poll = null
+    return this.scan().finally(() => {
+      if (this.poll) clearTimeout(this.poll)
+      if (!this.stopped && this.options.autoSync !== false) this.poll = setTimeout(() => void this.start(), this.status().pollSeconds * 1000)
+    })
   }
 
   stop(): void {
@@ -75,19 +87,20 @@ export class SyncEngine {
     if (this.pending) clearTimeout(this.pending)
   }
 
-  /** Bring everything up to date. Calls made during a scan share one follow-up scan. */
-  scan(force: string[] = []): Promise<void> {
+  /** Bring everything up to date. Calls made during a scan share one follow-up scan. Only a full one asks T3 Code's database again. */
+  scan(force: string[] = [], full = true): Promise<void> {
     if (this.running) {
-      this.again ??= { force: new Set() }
+      this.again ??= { force: new Set(), full: false }
+      this.again.full ||= full
       for (const id of force) this.again.force.add(id)
       return this.running
     }
     this.running = (async () => {
-      let wanted = new Set(force)
+      let wanted = { force: new Set(force), full }
       do {
         this.again = null
-        await this.run(wanted)
-        wanted = (this.again as { force: Set<string> } | null)?.force ?? new Set()
+        await this.run(wanted.force, wanted.full)
+        wanted = (this.again as typeof wanted | null) ?? { force: new Set(), full: false }
       } while (this.again && !this.stopped)
     })().finally(() => {
       this.running = null
@@ -95,30 +108,25 @@ export class SyncEngine {
     return this.running
   }
 
+  /** While it watches, the time of the last look is not news. */
   private emit(): void {
-    this.options.onStatus?.(this.status())
+    const status = this.status()
+    const news = JSON.stringify(status.mode === 'watching' ? { ...status, lastScanAt: null } : status)
+    if (news !== this.told) this.options.onStatus?.(status)
+    this.told = news
   }
 
+  /** Looked up every time: a folder may have appeared since the last scan. */
   private locate(): void {
-    this.roots = findRoots({ env: this.options.env, home: this.options.home, shellConfigDir: this.options.shellConfigDir, extra: this.options.extraRoots })
-    this.t3 = t3Root(this.options.home ?? homedir())
-    this.antigravity = findAntigravityRoots(this.options.home ?? homedir())
-  }
-
-  private schedule(): void {
-    if (this.poll) clearTimeout(this.poll)
-    this.poll = null
-    this.locate()
+    const home = this.options.home ?? homedir()
+    this.roots = findRoots({ env: this.options.env, home, shellConfigDir: this.options.shellConfigDir, extra: this.options.extraRoots })
+    this.t3 = t3Root(home)
+    this.antigravity = findAntigravityRoots(home)
     this.watchRoots()
-    if (this.options.autoSync === false || this.stopped) return
-    const tick = () => {
-      this.poll = setTimeout(() => void this.scan().finally(() => { if (!this.stopped && this.options.autoSync !== false) { this.schedule() } }), this.status().pollSeconds * 1000)
-    }
-    tick()
   }
 
   private watchRoots(): void {
-    const wanted = new Set(this.options.autoSync === false || this.stopped ? [] : [...this.roots.filter((r) => r.exists).map((r) => join(r.path, 'projects')), ...this.antigravity.filter((r) => r.exists).map((r) => join(r.path, 'brain'))])
+    const wanted = new Set(this.options.autoSync === false ? [] : [...this.roots.filter((r) => r.exists).map((r) => join(r.path, 'projects')), ...this.antigravity.filter((r) => r.exists).map((r) => join(r.path, 'brain'))])
     for (const [path, watcher] of this.watchers) {
       if (wanted.has(path)) continue
       watcher.close()
@@ -128,7 +136,10 @@ export class SyncEngine {
     for (const path of wanted) {
       if (this.watchers.has(path)) continue
       try {
-        const watcher = watch(path, { recursive: true }, () => this.nudge())
+        const watcher = watch(path, { recursive: true }, (_, name) => {
+          this.seen.forget(path, name)
+          this.nudge()
+        })
         watcher.on('error', () => {
           watcher.close()
           this.watchers.delete(path)
@@ -147,31 +158,30 @@ export class SyncEngine {
     // Not reset by later events, so a busy session still syncs several times a second.
     this.pending ??= setTimeout(() => {
       this.pending = null
-      void this.scan()
+      void this.scan([], false)
     }, DEBOUNCE)
   }
 
-  private async run(force: Set<string>): Promise<void> {
+  private async run(force: Set<string>, full: boolean): Promise<void> {
     if (this.stopped) return
-    // Looked up every time: the folder may have appeared since the last scan.
+    if (full) this.seen.forget()
     this.locate()
     const deleted = this.store.deletedSessions()
-    const files = findTranscripts(this.roots).filter((f) => !deleted.has(f.sessionId))
+    const files = findTranscripts(this.roots, this.seen).filter((f) => !deleted.has(f.sessionId))
     const cursors = this.store.cursors()
-    const stale = files.filter((file) => force.has(file.sessionId) || this.isStale(file, cursors.get(file.sessionId)))
+    const stale = files.filter((file) => force.has(file.sessionId) || isStale(file, cursors.get(file.sessionId), agentKey(file)))
     const present = new Set(files.map((f) => f.sessionId))
     const changed: string[] = []
     const threads = new Map<string, T3Conversation>()
     try {
-      for (const file of findT3(this.t3!)) {
-        if (!deleted.has(file.id)) threads.set(file.id, file)
-      }
+      if (full) this.t3Seen = null
+      for (const file of (this.t3Seen ??= findT3(this.t3))) if (!deleted.has(file.id)) threads.set(file.id, file)
       this.errors.delete('t3')
     } catch (error) {
-      this.errors.set('t3', `T3 Code: ${error instanceof Error ? error.message : String(error)}`)
+      this.errors.set('t3', `T3 Code: ${errorText(error)}`)
       for (const id of cursors.keys()) if (id.startsWith('t3:')) present.add(id)
     }
-    const conversations = [...findConversations(this.antigravity), ...threads.values()].filter((c) => !deleted.has(c.id))
+    const conversations = [...findConversations(this.antigravity, this.seen), ...threads.values()].filter((c) => !deleted.has(c.id))
     const lists = new Map(this.antigravity.filter((r) => r.exists).map((r) => [r.path, readConversationList(r.path)]))
     const infoOf = (c: Conversation) => {
       const thread = threads.get(c.id)?.t3
@@ -182,9 +192,9 @@ export class SyncEngine {
       const parent = infoOf(c)?.parent
       if (parent) helpers.set(parent, [...(helpers.get(parent) ?? []), c])
     }
-    const own = conversations.filter((c) => !infoOf(c)?.parent && this.orphans.get(c.id) !== `${c.size}:${c.mtimeMs}`)
-    const key = (c: Conversation) => JSON.stringify({ info: infoOf(c), revision: threads.get(c.id)?.t3.revision, helpers: (helpers.get(c.id) ?? []).map((h) => `${h.id}:${h.size}:${h.mtimeMs}`) })
-    const staleOwn = own.filter((c) => { const cursor = cursors.get(c.id); return force.has(c.id) || !cursor || cursor.size !== c.size || cursor.mtime !== c.mtimeMs || cursor.path !== c.path || cursor.parser !== PARSER_VERSION || cursor.agents !== key(c) })
+    const own = conversations.filter((c) => !infoOf(c)?.parent && this.orphans.get(c.id) !== revisionOf(c))
+    const key = (c: Conversation) => JSON.stringify({ info: infoOf(c), revision: threads.get(c.id)?.t3.revision, helpers: (helpers.get(c.id) ?? []).map((h) => `${h.id}:${revisionOf(h)}`) })
+    const staleOwn = own.filter((c) => force.has(c.id) || isStale(c, cursors.get(c.id), key(c)))
     for (const c of own) present.add(c.id)
 
     for (const [id, cursor] of cursors) {
@@ -193,39 +203,32 @@ export class SyncEngine {
       this.store.setMissing(id, !present.has(id))
       changed.push(id)
     }
-    const total = stale.length + staleOwn.length
+    const jobs = [
+      ...stale.map((file) => ({ id: file.sessionId, path: file.path, name: basename(file.path), sync: () => this.syncFile(file, cursors.get(file.sessionId)) })),
+      ...staleOwn.map((c) => ({
+        id: c.id, path: c.path, name: `${threads.has(c.id) ? 'T3 Code' : 'Antigravity'} ${c.id.slice(0, 8)}`,
+        sync: () => {
+          if (!this.syncConversation(c, infoOf(c), helpers.get(c.id) ?? [], key(c), cursors.has(c.id), threads.get(c.id))) this.orphans.set(c.id, revisionOf(c))
+        },
+      })),
+    ]
+    const total = jobs.length
     if (total) {
       this.phase = 'scanning'
       this.progress = { done: 0, total }
       this.emit()
     }
-    for (const [index, file] of stale.entries()) {
+    for (const [index, { id, path, name, sync }] of jobs.entries()) {
       if (this.stopped) return
       try {
-        this.syncFile(file, cursors.get(file.sessionId))
-        this.errors.delete(file.sessionId)
+        sync()
+        this.errors.delete(id)
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        this.errors.set(file.sessionId, `${basename(file.path)}: ${message}`)
-        this.store.setError(file.sessionId, file.path, message)
+        this.errors.set(id, `${name}: ${errorText(error)}`)
+        this.store.setError(id, path, errorText(error))
       }
       this.progress = { done: index + 1, total }
-      this.options.onChanged?.([file.sessionId])
-      if (total > 1) this.emit()
-      await pause()
-    }
-    for (const [index, c] of staleOwn.entries()) {
-      if (this.stopped) return
-      try {
-        if (this.syncConversation(c, infoOf(c), helpers.get(c.id) ?? [], key(c), cursors.has(c.id), threads.get(c.id))) this.errors.delete(c.id)
-        else this.orphans.set(c.id, `${c.size}:${c.mtimeMs}`)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        this.errors.set(c.id, `${threads.has(c.id) ? 'T3 Code' : 'Antigravity'} ${c.id.slice(0, 8)}: ${message}`)
-        this.store.setError(c.id, c.path, message)
-      }
-      this.progress = { done: stale.length + index + 1, total }
-      this.options.onChanged?.([c.id])
+      this.options.onChanged?.([id])
       if (total > 1) this.emit()
       await pause()
     }
@@ -234,10 +237,6 @@ export class SyncEngine {
     this.progress = null
     this.lastScanAt = Date.now()
     this.emit()
-  }
-
-  private isStale(file: TranscriptFile, cursor: SessionCursor | undefined): boolean {
-    return !cursor || cursor.size !== file.size || cursor.mtime !== file.mtimeMs || cursor.path !== file.path || cursor.parser !== PARSER_VERSION || cursor.agents !== agentKey(file)
   }
 
   private syncFile(file: TranscriptFile, cursor: SessionCursor | undefined): void {
@@ -295,7 +294,7 @@ export class SyncEngine {
       for (const { from, last } of parser.rewinds) store.rewind(id, from, last)
       this.syncAgents(file, cursor, resume, roots, home)
       const first = store.firstPrompt(id)
-      const title = meta.customTitle ?? meta.generatedTitle ?? (first ? clip(first.replace(/\s+/g, ' ').trim(), 80) : 'Untitled session')
+      const title = meta.customTitle ?? meta.generatedTitle ?? (first ? titleFrom(first) : 'Untitled session')
       store.saveSession(id, {
         project: projectKey(project), title, titleSource: meta.customTitle ? 'custom' : meta.generatedTitle ? 'generated' : 'prompt', meta, path: file.path, size: file.size, mtime: file.mtimeMs, offset,
         print: resume ? cursor!.print : fingerprint(file.path, file.size), agents: agentKey(file), parser: PARSER_VERSION, state: JSON.stringify(parser.state), app: 'claude',
@@ -314,7 +313,7 @@ export class SyncEngine {
     const meta = { ...parsed.meta, firstCwd: folder }
     const roots = folder ? [folder] : []
     const first = parsed.entries.find((e) => e.prompt)?.prompt
-    const title = info?.title ?? (first ? clip(first.replace(/\s+/g, ' ').trim(), 80) : 'Untitled conversation')
+    const title = info?.title ?? (first ? titleFrom(first) : 'Untitled conversation')
     store.transaction(() => {
       if (store.isDeleted(file.id)) return
       const fresh = new Set(parsed.entries.map((e) => e.id))
@@ -336,7 +335,7 @@ export class SyncEngine {
   private syncAgents(file: TranscriptFile, cursor: SessionCursor | undefined, resume: boolean, roots: string[], home: string): void {
     const before: Record<string, string> = resume && cursor?.agents ? JSON.parse(cursor.agents) : {}
     for (const agent of file.agents) {
-      if (before[agent.id] === `${agent.size}:${agent.mtimeMs}`) continue
+      if (before[agent.id] === revisionOf(agent)) continue
       const parser = new TranscriptParser(file.sessionId, emptyState(), { agentId: agent.id })
       readRecords(agent.path, 0, (record) => parser.feed(record), () => {})
       const raw = parser.entries[0]

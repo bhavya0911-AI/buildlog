@@ -1,5 +1,5 @@
-import { useState, type DragEvent } from 'react'
-import { ChevronRightIcon, ChartColumnIcon, ClockArrowDownIcon, GitForkIcon, LayoutListIcon, ListTodoIcon, SearchIcon, SquarePenIcon, SettingsIcon } from 'lucide-react'
+import { useState, type DragEvent, type ReactNode } from 'react'
+import { ChevronRightIcon, ChartColumnIcon, ClockArrowDownIcon, GitForkIcon, LayoutListIcon, ListTodoIcon, SearchIcon, SquarePenIcon, SettingsIcon, type LucideIcon } from 'lucide-react'
 import { useChatState } from '@/hooks/use-chat'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -12,16 +12,17 @@ import { Spinner } from '@/components/ui/spinner'
 import { Hint, isMac, mod } from '@/components/hint'
 import { RowMenu } from '@/components/row-menu'
 import { LiveDot } from '@/components/sync-badge'
+import { useSyncStatus } from '@/hooks/use-data'
 import { useReorder } from '@/hooks/use-reorder'
 import { LimitRings } from '@/components/usage/limit-rings'
 import { AppLogo } from '@/components/app-logo'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { ago, fullDate, whole } from '@/lib/format'
+import { ago, count, fullDate, whole } from '@/lib/format'
 import { isLatestFirst, keepHidden } from '@/lib/reorder'
 import { cn } from '@/lib/utils'
 import type { DeleteTarget } from '@/components/delete-dialog'
 import type { RenameTarget } from '@/components/rename-dialog'
-import { APP_NAMES, type ProjectSummary, type SessionApp, type SessionSummary, type SyncStatus } from '@shared/types'
+import { APP_NAMES, type ProjectSummary, type SessionApp, type SessionSummary } from '@shared/types'
 
 interface AppSidebarProps {
   shown: ProjectSummary[] | null
@@ -36,7 +37,6 @@ interface AppSidebarProps {
   home: boolean
   starting: boolean
   onNew: () => void
-  sync: SyncStatus | null
   onPlans: () => void
   onHome: () => void
   onOpen: (sessionId: string) => void
@@ -56,7 +56,7 @@ const SHOWN = 3
 const RECENT = 7 * 24 * 60 * 60 * 1000
 const AGENT_TAB = '-mb-px min-w-0 flex-auto rounded-none border-b-2 border-transparent px-1.5 text-sidebar-foreground/75 hover:bg-transparent hover:text-foreground aria-pressed:border-foreground aria-pressed:bg-transparent aria-pressed:font-semibold aria-pressed:text-foreground'
 
-export function AppSidebar({ shown, apps, app, pick, projects, activeSession, activeProject, plansActive, planTasksCount, home, starting, onNew, sync, onPlans, onHome, onOpen, onOpenProject, onArrange, onRename, onDelete, onSearch, onSettings, usage, onUsage }: AppSidebarProps) {
+export function AppSidebar({ shown, apps, app, pick, projects, activeSession, activeProject, plansActive, planTasksCount, home, starting, onNew, onPlans, onHome, onOpen, onOpenProject, onArrange, onRename, onDelete, onSearch, onSettings, usage, onUsage }: AppSidebarProps) {
   const ids = shown?.map((p) => p.id) ?? []
   // Moving what is shown keeps the hidden ones where they were.
   const order = useReorder(ids, (next) => onArrange(null, keepHidden(projects?.map((p) => p.id) ?? [], next)))
@@ -75,43 +75,22 @@ export function AppSidebar({ shown, apps, app, pick, projects, activeSession, ac
         </div>
         <LimitRings onOpen={then(onUsage)} />
         <SidebarMenu className="px-2">
-          <SidebarMenuItem>
-            <SidebarMenuButton isActive={starting} aria-current={starting ? 'page' : undefined} onClick={then(onNew)}>
-              <SquarePenIcon />
-              <span>New session</span>
-              <Kbd className="ml-auto bg-transparent">{mod}N</Kbd>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton onClick={then(onSearch)}>
-              <SearchIcon />
-              <span>Search</span>
-              <Kbd className="ml-auto bg-transparent">{mod}K</Kbd>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton isActive={plansActive} aria-current={plansActive ? 'page' : undefined} onClick={then(onPlans)}>
-              <ListTodoIcon />
-              <span>Plans</span>
-              {planTasksCount > 0 && <span className="ml-auto text-xs text-subtle tabular-nums">{whole(planTasksCount)}</span>}
-              {planTasksCount === 0 && <Kbd className="ml-auto bg-transparent">{mod}L</Kbd>}
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton isActive={home} aria-current={home ? 'page' : undefined} onClick={then(onHome)}>
-              <LayoutListIcon />
-              <span>All sessions</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
+          <NavItem icon={SquarePenIcon} name="New session" keys="N" active={starting} onClick={then(onNew)} />
+          <NavItem icon={SearchIcon} name="Search" keys="K" onClick={then(onSearch)} />
+          <NavItem icon={ListTodoIcon} name="Plans" keys="L" active={plansActive} onClick={then(onPlans)}>
+            {planTasksCount > 0 && <span className="ml-auto text-xs text-subtle tabular-nums">{whole(planTasksCount)}</span>}
+          </NavItem>
+          <NavItem icon={LayoutListIcon} name="All sessions" active={home} onClick={then(onHome)} />
         </SidebarMenu>
         {apps.size > 1 && (
           <div className="@container px-2 pb-1">
-            <ToggleGroup aria-label="Show sessions from" size="sm" spacing={1} value={[app]} onValueChange={(v) => v[0] && pick(v[0] as SessionApp | 'all')} className={cn('w-full rounded-none border-b border-sidebar-border data-[size=sm]:rounded-none', apps.size > 2 && 'grid grid-cols-2')}>
+            <ToggleGroup aria-label="Show sessions from" size="sm" spacing={1} value={[app]} onValueChange={(v) => v[0] && pick(v[0] as SessionApp | 'all')} className="w-full rounded-none border-b border-sidebar-border data-[size=sm]:rounded-none">
               <ToggleGroupItem value="all" className={AGENT_TAB}>All</ToggleGroupItem>
               {(Object.keys(APP_NAMES) as SessionApp[]).filter((id) => apps.has(id)).map((id) => (
                 <ToggleGroupItem key={id} value={id} aria-label={APP_NAMES[id]} title={`Only ${APP_NAMES[id]} sessions`} className={cn(AGENT_TAB, 'gap-1.5')}>
                   <AppLogo app={id} />
-                  <span className="truncate">{id === 'claude' ? 'Claude' : APP_NAMES[id]}</span>
+                  {/* All of them fit in one row when only the chosen one is written out. */}
+                  {(apps.size < 3 || app === id) && <span className="truncate">{id === 'claude' ? 'Claude' : APP_NAMES[id]}</span>}
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
@@ -153,23 +132,25 @@ export function AppSidebar({ shown, apps, app, pick, projects, activeSession, ac
       </SidebarContent>
       <SidebarFooter className="gap-0 border-t border-sidebar-border">
         <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton isActive={usage} aria-current={usage ? 'page' : undefined} onClick={then(onUsage)}>
-              <ChartColumnIcon />
-              <span>Usage</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton onClick={then(onSettings)}>
-              <SettingsIcon />
-              <span>Settings</span>
-              <Kbd className="ml-auto bg-transparent">{mod},</Kbd>
-              <SyncDot sync={sync} />
-            </SidebarMenuButton>
-          </SidebarMenuItem>
+          <NavItem icon={ChartColumnIcon} name="Usage" active={usage} onClick={then(onUsage)} />
+          <NavItem icon={SettingsIcon} name="Settings" keys="," onClick={then(onSettings)} after={<SyncDot />} />
         </SidebarMenu>
       </SidebarFooter>
     </Sidebar>
+  )
+}
+
+/** A page or action of the app. Its shortcut makes room for the children when there are any. */
+function NavItem({ icon: Icon, name, keys, active, onClick, after, children }: { icon: LucideIcon; name: string; keys?: string; active?: boolean; onClick: () => void; after?: ReactNode; children?: ReactNode }) {
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton isActive={active} aria-current={active ? 'page' : undefined} onClick={onClick}>
+        <Icon />
+        <span>{name}</span>
+        {children || (keys && <Kbd className="ml-auto bg-transparent">{mod}{keys}</Kbd>)}
+        {after}
+      </SidebarMenuButton>
+    </SidebarMenuItem>
   )
 }
 
@@ -276,14 +257,16 @@ function SessionItem({ session, active, onDragStart, onUp, onDown, onRename, onD
   )
 }
 
-function SyncDot({ sync }: { sync: SyncStatus | null }) {
+function SyncDot() {
+  const sync = useSyncStatus()
   if (!sync) return null
   const busy = sync.phase !== 'idle'
   const found = sync.roots.some((r) => r.exists)
-  const text = sync.progress && sync.progress.total > 1 ? `Reading session ${Math.min(sync.progress.done + 1, sync.progress.total)} of ${sync.progress.total}` : busy ? 'Syncing' : !found ? 'Session data not found' : sync.mode === 'watching' ? 'Watching for changes' : `Last checked ${sync.lastScanAt ? ago(sync.lastScanAt) : 'never'}`
+  const failed = sync.errors.length > 0
+  const text = failed ? [`${count(sync.errors.length, 'problem')} while syncing`, ...sync.errors.slice(0, 3)].join('\n') : sync.progress && sync.progress.total > 1 ? `Reading session ${Math.min(sync.progress.done + 1, sync.progress.total)} of ${sync.progress.total}` : busy ? 'Syncing' : !found ? 'Session data not found' : sync.mode === 'watching' ? 'Watching for changes' : `Last checked ${sync.lastScanAt ? ago(sync.lastScanAt) : 'never'}`
   return (
     <span role="status" title={text} className="flex size-4 shrink-0 items-center justify-center">
-      {busy ? <Spinner className="size-3 text-subtle" /> : <span aria-hidden className={cn('size-1.5 rounded-full', found ? 'bg-tone-ship' : 'bg-tone-fix')} />}
+      {busy ? <Spinner className="size-3 text-subtle" /> : <span aria-hidden className={cn('size-1.5 rounded-full', found && !failed ? 'bg-tone-ship' : 'bg-tone-fix')} />}
       <span className="sr-only">{text}</span>
     </span>
   )

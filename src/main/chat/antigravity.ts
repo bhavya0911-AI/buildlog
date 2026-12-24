@@ -1,6 +1,7 @@
 import type { ChatOptions } from '@shared/chat'
 import type { Agent, AgentEvent, AgentRun, AgentStart } from './agent'
-import { formatEffort, jsonProcess, validEffort } from './providers'
+import { jsonProcess, sendJson } from '../process'
+import { formatEffort, validEffort } from './providers'
 
 const AGY_MODE_CANDIDATES: Record<ChatOptions['mode'], string[]> = {
   ask: ['default', 'ask', 'sandbox'],
@@ -40,14 +41,15 @@ class Connection {
         const tool = msg.params.toolCall
         this.emit?.({ type: 'ask', key, hides: null, ask: { kind: 'tool', title: tool.title || 'Allow this action?', detail: JSON.stringify(tool.rawInput ?? {}), code: true, why: null, canRemember: false } })
       } else if (msg.id != null) this.write({ id: msg.id, error: { code: -32601, message: 'Unsupported method' } })
-    }, (error) => {
+    }, (said, code) => {
+      const error = code === 0 ? null : said || 'agy stopped unexpectedly.'
       for (const call of this.pending.values()) call.reject(new Error(error || 'Antigravity disconnected.'))
       this.pending.clear()
       this.emit?.({ type: 'exit', error })
     })
   }
 
-  private write(message: object) { this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n') }
+  private write(message: object) { sendJson(this.child, { jsonrpc: '2.0', ...message }) }
   private call(method: string, params: object) {
     return new Promise<any>((resolve, reject) => {
       const id = ++this.seq
@@ -61,15 +63,13 @@ class Connection {
     try {
       await this.call('initialize', { protocolVersion: 1, clientCapabilities: {} })
       const result = await this.call(sessionId ? 'session/resume' : 'session/new', { cwd, sessionId, mcpServers: [] })
-      const modes = Array.isArray(result?.modes?.availableModes) ? result.modes.availableModes : []
-      this.availableModes = new Set(modes.map((m: any) => m?.id).filter((id: unknown): id is string => typeof id === 'string'))
-      const configs = Array.isArray(result?.configOptions) ? result.configOptions : []
-      const effortCfg = configs.find((c: any) => c?.category === 'thought_level' || /effort|thought/i.test(String(c?.id ?? '')))
-      if (effortCfg && typeof effortCfg.id === 'string') {
-        this.effortConfigId = effortCfg.id
-        const opts = Array.isArray(effortCfg.options) ? effortCfg.options : []
-        this.effortValues = new Set(opts.map((o: any) => o?.value ?? o?.id).filter((v: unknown): v is string => validEffort(v)))
-        if (this.effortValues.has(effortCfg.currentValue)) this.defaultEffort = effortCfg.currentValue
+      const list = (value: unknown): any[] => (Array.isArray(value) ? value : [])
+      this.availableModes = new Set(list(result?.modes?.availableModes).map((m) => m?.id).filter((id) => typeof id === 'string'))
+      const effort = list(result?.configOptions).find((c) => c?.category === 'thought_level' || /effort|thought/i.test(String(c?.id ?? '')))
+      if (typeof effort?.id === 'string') {
+        this.effortConfigId = effort.id
+        this.effortValues = new Set(list(effort.options).map((o) => o?.value ?? o?.id).filter(validEffort))
+        if (this.effortValues.has(effort.currentValue)) this.defaultEffort = effort.currentValue
       }
       const id = sessionId ?? result.sessionId
       if (!id) throw new Error('Antigravity returned no session ID.')
@@ -78,12 +78,6 @@ class Connection {
       this.child.kill()
       throw error
     } finally { clearTimeout(timer) }
-  }
-
-  private resolveModeId(mode: ChatOptions['mode']): string | null {
-    const candidates = AGY_MODE_CANDIDATES[mode] ?? []
-    if (!this.availableModes.size) return candidates[0] ?? null
-    return candidates.find((id) => this.availableModes.has(id)) ?? null
   }
 
   run(start: AgentStart, emit: (event: AgentEvent) => void): AgentRun {
@@ -122,13 +116,10 @@ class Connection {
           emit({ type: 'done', outcome: error ? 'failed' : 'done', text: null, error })
         }
         const runTurn = async () => {
-          const modeId = this.resolveModeId(current.mode)
-          if (this.availableModes.size > 0) {
-            if (!modeId) throw new Error(`Antigravity does not support ${current.mode} mode for this session.`)
-            await this.call('session/set_mode', { sessionId, modeId })
-          } else if (modeId && current.mode !== 'auto') {
-            await this.call('session/set_mode', { sessionId, modeId })
-          }
+          const names = AGY_MODE_CANDIDATES[current.mode]
+          const modeId = this.availableModes.size ? names.find((name) => this.availableModes.has(name)) : names[0]
+          if (!modeId) throw new Error(`Antigravity does not support ${current.mode} mode for this session.`)
+          if (this.availableModes.size || current.mode !== 'auto') await this.call('session/set_mode', { sessionId, modeId })
           await this.call('session/set_model', { sessionId, modelId: current.model })
           if (this.effortConfigId && validEffort(current.effort) && (!this.effortValues.size || this.effortValues.has(current.effort))) {
             await this.call('session/set_config_option', { sessionId, configId: this.effortConfigId, value: current.effort })

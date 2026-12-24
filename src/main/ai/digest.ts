@@ -1,10 +1,10 @@
 import type { EntrySummary, SessionSummary } from '@shared/types'
 import type { Store } from '../db'
 import { redactWithCount } from '@shared/redact'
-import { clip } from '../transcript/text'
+import { clip, fill, stamp } from '../transcript/text'
 
 /** Roughly 100,000 tokens: well inside every current model's window, with room for the answer. */
-export const PART_LIMIT = 380_000
+const PART_LIMIT = 380_000
 
 interface Detail {
   prompt: number
@@ -15,11 +15,6 @@ interface Detail {
 const FULL: Detail = { prompt: 24_000, narrative: 16_000, patch: 1_600, commands: 60 }
 const LEAN: Detail = { prompt: 8_000, narrative: 5_000, patch: 0, commands: 25 }
 
-const stamp = (ts: number) => {
-  const d = new Date(ts)
-  const two = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
-}
 const middle = (text: string, limit: number) => (text.length <= limit ? text : `${text.slice(0, limit * 0.4)}\n[… ${text.length - limit} characters left out …]\n${text.slice(-limit * 0.6)}`)
 
 function describe(store: Store, session: string, entry: EntrySummary, detail: Detail): string {
@@ -49,7 +44,7 @@ function describe(store: Store, session: string, entry: EntrySummary, detail: De
   return out.join('\n')
 }
 
-export interface Digest {
+interface Digest {
   parts: string[]
   characters: number
   redactions: number
@@ -67,25 +62,15 @@ export function buildDigest(store: Store, session: SessionSummary, limit = PART_
   const size = (list: string[]) => list.reduce((n, b) => n + b.length, 0)
   if (size(blocks) > limit) blocks = render(LEAN)
 
-  const parts: string[] = []
-  let part = ''
-  for (const block of blocks) {
-    if (part && part.length + block.length > limit) {
-      parts.push(part)
-      part = ''
-    }
-    part += `${block}\n\n`
-  }
-  if (part) parts.push(part)
-
   let redactions = 0
-  const safe = parts.map((text) => {
+  const parts = fill(blocks, limit, (block) => block).map((group) => {
+    const text = `${group.join('\n\n')}\n\n`
     // Already redacted on import. Checked again because this text leaves the app.
     const result = redactWithCount(`${header(session, entries)}\n\n${text}`)
     redactions += result.count + (text.match(/\[redacted/g)?.length ?? 0)
     return result.text
   })
-  return { parts: safe, characters: size(safe), redactions }
+  return { parts, characters: size(parts), redactions }
 }
 
 /** For questions about very long sessions: an outline of everything, plus the requests that match best. */

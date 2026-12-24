@@ -5,6 +5,7 @@ import { time } from '@/lib/format'
 
 vi.mock('@/components/providers', () => ({ useEnabledProviders: () => ['claude', 'chatgpt'] }))
 vi.mock('@/hooks/use-usage', () => ({
+  LIMITS_UNREAD: {},
   useProviderLimits: () => ({
     claude: { at: Date.now(), limits: [{ id: 'five_hour', name: 'Other provider', used: 0.8, resets: null }] },
     chatgpt: { at: Date.now(), limits: [

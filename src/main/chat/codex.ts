@@ -1,11 +1,12 @@
 import { homedir } from 'node:os'
 import type { Store } from '../db'
-import { emptyState } from '../transcript/parser'
+import { emptyState, newEntry } from '../transcript/parser'
 import { finalizeEntry } from '../transcript/finalize'
 import { priceReply } from '../pricing'
 import { NO_TOKENS } from '@shared/usage'
 import type { Agent, AgentEvent, AgentRun, AgentStart } from './agent'
-import { jsonProcess, validEffort } from './providers'
+import { jsonProcess } from '../process'
+import { validEffort } from './providers'
 
 export class CodexAgent implements Agent {
   readonly id = 'chatgpt'
@@ -48,18 +49,17 @@ export class CodexAgent implements Agent {
             const reused = u.cached_input_tokens ?? 0
             tokens = priceReply({ read: Math.max(0, u.input_tokens - reused), reused, written: u.output_tokens }, model)
           }
-        }, (error) => {
+        }, (said, code) => {
           child = null
-          failure ??= stopped ? null : error || (!native ? 'Codex returned no thread ID.' : null)
+          failure ??= stopped ? null : code !== 0 ? said || 'codex stopped unexpectedly.' : !native ? 'Codex returned no thread ID.' : null
           const endTs = Date.now()
           try {
             if (native && !store.isDeleted(sessionId)) store.transaction(() => {
               const old = store.session(sessionId)
-              const entry = finalizeEntry({
-                id, seq: (old?.promptCount ?? 0) + 1, kind: 'prompt', ts, endTs, prompt, images: 0, queued: false, rewound: false,
-                interrupted: stopped, failure, finished: true, replies: texts.length, cwd, texts, recap: null, files: [], activities: [], decisions: [], tokens,
-                ...(model && model !== 'default' && { models: [model] }), agents: {},
-              }, [cwd], homedir())
+              const entry = finalizeEntry(newEntry({
+                id, seq: (old?.promptCount ?? 0) + 1, ts, endTs, prompt, interrupted: stopped, failure, finished: true, replies: texts.length, cwd, texts, tokens,
+                ...(model && model !== 'default' && { models: [model] }),
+              }), [cwd], homedir())
               store.saveEntry(sessionId, entry)
               store.saveSession(sessionId, {
                 project: cwd, title: old?.title ?? entry.prompt.slice(0, 80), titleSource: 'prompt',

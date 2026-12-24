@@ -1,7 +1,7 @@
 import type { AgentId } from '@shared/chat'
 import { limitIn, readLimits, type PlanLimit, type PlanLimits, type ProviderLimits } from '@shared/usage'
 import { claudeConnection } from './ai/claude-cli'
-import { jsonProcess } from './chat/providers'
+import { askTool, codexRequests } from './chat/providers'
 
 /**
  * Each agent's own command line tool knows how much of the plan is used. Asking it is not a message
@@ -45,24 +45,7 @@ export function antigravityLimits(answer: any, at: number): PlanLimits | null {
   return limits.length ? { at, limits } : null
 }
 
-/** Runs a tool until `pick` finds the answer in what it prints. */
-function ask(file: string, args: string[], cwd: string, messages: object[], pick: (message: any) => PlanLimits | null | undefined): Promise<PlanLimits | null> {
-  return new Promise((resolve) => {
-    const child = jsonProcess(file, args, cwd, (message) => {
-      const answer = pick(message)
-      if (answer === undefined) return
-      finish(answer)
-    }, () => finish(null))
-    const finish = (answer: PlanLimits | null) => {
-      clearTimeout(timer)
-      resolve(answer)
-      child.kill()
-    }
-    const timer = setTimeout(() => finish(null), TIMEOUT)
-    if (messages.length) child.stdin.write(messages.map((m) => JSON.stringify(m) + '\n').join(''))
-    else child.stdin.end()
-  })
-}
+const ask = (file: string, args: string[], cwd: string, messages: object[], pick: (message: any) => PlanLimits | null | undefined) => askTool(file, args, cwd, TIMEOUT, messages, pick)
 
 async function askClaude(cwd: string): Promise<PlanLimits | null> {
   const { status, flags } = await claudeConnection()
@@ -77,11 +60,7 @@ async function askClaude(cwd: string): Promise<PlanLimits | null> {
 
 const ASK: Record<AgentId, (cwd: string) => Promise<PlanLimits | null>> = {
   claude: askClaude,
-  chatgpt: (cwd) => ask('codex', ['app-server'], cwd, [
-    { id: 1, method: 'initialize', params: { clientInfo: { name: 'buildlog', version: '1' } } },
-    { method: 'initialized' },
-    { id: 2, method: 'account/rateLimits/read' },
-  ], (message) => (message.id === 2 ? codexLimits(message.result, Date.now()) : undefined)),
+  chatgpt: (cwd) => ask('codex', ['app-server'], cwd, codexRequests('account/rateLimits/read'), (message) => (message.id === 2 ? codexLimits(message.result, Date.now()) : undefined)),
   antigravity: (cwd) => ask('agy', ['usage', '--output-format', 'json'], cwd, [], (message) => (message.command ? antigravityLimits(message, Date.now()) : undefined)),
 }
 

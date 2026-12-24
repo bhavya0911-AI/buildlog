@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { errorText } from '@shared/error'
 import type { AiEstimate, AiEvent, SessionSummary } from '@shared/types'
 import type { Store } from '../db'
 import { askClaude, type AskOptions } from './claude-cli'
@@ -37,7 +38,7 @@ export class AiJobs {
       this.emit({ jobId, type: 'done', markdown: await work(controller.signal) })
     } catch (error) {
       if (controller.signal.aborted) this.emit({ jobId, type: 'cancelled' })
-      else this.emit({ jobId, type: 'error', message: error instanceof Error ? error.message : String(error) })
+      else this.emit({ jobId, type: 'error', message: errorText(error) })
     } finally {
       this.running.delete(jobId)
     }

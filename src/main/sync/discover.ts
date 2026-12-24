@@ -70,7 +70,37 @@ function agentFiles(dir: string): TranscriptFile['agents'] {
   return out
 }
 
-export function findTranscripts(roots: Root[]): TranscriptFile[] {
+/** What each folder held when it was last looked at. One that changes is taken out, so only that one is read again. */
+export class Seen {
+  private readonly folders = new Map<string, unknown>()
+  of<T>(folder: string, look: () => T): T {
+    if (!this.folders.has(folder)) this.folders.set(folder, look())
+    return this.folders.get(folder) as T
+  }
+  /** `name` is a path below `root`, whose first part is one of these folders. Without it, anything there may have changed. */
+  forget(root?: string, name?: string | null): void {
+    if (root && name) this.folders.delete(join(root, name.split('/')[0]))
+    else this.folders.clear()
+  }
+}
+
+function transcriptsIn(dir: string, root: string): TranscriptFile[] {
+  const files = list(dir)
+  const folders = new Set(files.filter((f) => !f.isFile()).map((f) => f.name))
+  return files.flatMap((file) => {
+    const sessionId = SESSION_FILE.exec(file.name)?.[1]
+    if (!sessionId || !file.isFile()) return []
+    const path = join(dir, file.name)
+    try {
+      const { size, mtimeMs } = statSync(path)
+      return size === 0 ? [] : [{ sessionId, path, root, size, mtimeMs, agents: folders.has(sessionId) ? agentFiles(join(dir, sessionId, 'subagents')) : [] }]
+    } catch {
+      return [] // removed while we looked
+    }
+  })
+}
+
+export function findTranscripts(roots: Root[], seen = new Seen()): TranscriptFile[] {
   const found = new Map<string, TranscriptFile>()
   for (const root of roots) {
     if (!root.exists) continue
@@ -78,42 +108,17 @@ export function findTranscripts(roots: Root[]): TranscriptFile[] {
     for (const project of list(projects)) {
       if (!project.isDirectory()) continue
       const dir = join(projects, project.name)
-      for (const file of list(dir)) {
-        const sessionId = SESSION_FILE.exec(file.name)?.[1]
-        if (!sessionId || !file.isFile()) continue
-        const path = join(dir, file.name)
-        try {
-          const { size, mtimeMs } = statSync(path)
-          if (size === 0) continue
-          const known = found.get(sessionId)
-          // The same session can be left in two folders when a project moves. The newest one is current.
-          if (known && known.mtimeMs >= mtimeMs) continue
-          found.set(sessionId, { sessionId, path, root: root.path, size, mtimeMs, agents: agentFiles(join(dir, sessionId, 'subagents')) })
-        } catch { /* removed while we looked */ }
+      for (const file of seen.of(dir, () => transcriptsIn(dir, root.path))) {
+        // The same session can be left in two folders when a project moves. The newest one is current.
+        const known = found.get(file.sessionId)
+        if (!known || known.mtimeMs < file.mtimeMs) found.set(file.sessionId, file)
       }
     }
   }
   return [...found.values()].sort((a, b) => b.mtimeMs - a.mtimeMs)
 }
 
-/** Sessions a running Claude Code is working on right now, from the process records it keeps. Windows left open and idle do not count. */
-export function findLiveSessions(roots: Root[]): Set<string> {
-  const live = new Set<string>()
-  for (const root of roots) {
-    for (const file of list(join(root.path, 'sessions'))) {
-      // The folder also holds private .key files. Only process records are read.
-      if (!/^\d+\.json$/.test(file.name)) continue
-      try {
-        const record = JSON.parse(readFileSync(join(root.path, 'sessions', file.name), 'utf8'))
-        process.kill(record.pid, 0)
-        if (typeof record.sessionId === 'string' && typeof record.status === 'string' && record.status !== 'idle') live.add(record.sessionId)
-      } catch { /* finished process, or a record being written */ }
-    }
-  }
-  return live
-}
-
-/** Every session a running Claude Code has open, working or waiting, with the process that has it. */
+/** Every session a running Claude Code has open, with the process that has it. Not busy means a window left open and idle. */
 export function findOpenSessions(roots: Root[]): Map<string, { pid: number; busy: boolean }> {
   const open = new Map<string, { pid: number; busy: boolean }>()
   for (const root of roots) {
@@ -121,9 +126,9 @@ export function findOpenSessions(roots: Root[]): Map<string, { pid: number; busy
       // The folder also holds private .key files. Only process records are read.
       if (!/^\d+\.json$/.test(file.name)) continue
       try {
-        const record = JSON.parse(readFileSync(join(root.path, 'sessions', file.name), 'utf8'))
-        process.kill(record.pid, 0)
-        if (typeof record.sessionId === 'string' && typeof record.pid === 'number') open.set(record.sessionId, { pid: record.pid, busy: typeof record.status === 'string' && record.status !== 'idle' })
+        const { pid, sessionId, status } = JSON.parse(readFileSync(join(root.path, 'sessions', file.name), 'utf8'))
+        process.kill(pid, 0)
+        if (typeof sessionId === 'string') open.set(sessionId, { pid, busy: typeof status === 'string' && status !== 'idle' })
       } catch { /* finished process, or a record being written */ }
     }
   }

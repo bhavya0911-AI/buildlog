@@ -9,8 +9,8 @@ final class StatusBar: NSObject, NSMenuDelegate {
   /// The same colours as --provider-* in src/renderer/src/index.css.
   private static let providers = [
     Provider(id: "claude", name: "Claude", light: rgb("#d97757"), dark: rgb("#e08263")),
-    Provider(id: "chatgpt", name: "Codex", light: rgb("#4285f4"), dark: rgb("#6098f7")),
     Provider(id: "antigravity", name: "Antigravity", light: rgb("#047857"), dark: rgb("#34d399")),
+    Provider(id: "chatgpt", name: "ChatGPT", light: rgb("#4285f4"), dark: rgb("#6098f7")),
   ]
   private static let high = 0.8
   private static let ring: CGFloat = 16
@@ -195,7 +195,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
   @objc private func openApp() { open() }
 }
 
-private func rgb(_ hex: String) -> NSColor {
-  let n = Int(hex.dropFirst(), radix: 16) ?? 0
+func rgb(_ hex: String) -> NSColor {
+  let n = Int(hex.dropFirst(), radix: 16) ?? 0xffffff
   return NSColor(srgbRed: CGFloat(n >> 16 & 255) / 255, green: CGFloat(n >> 8 & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1)
 }

@@ -3,35 +3,19 @@ import { addTokens, NO_TOKENS, usedTokens, type T3Bucket, type TokenUse, type Us
 
 /** When each of the last `n` days began, today last. Counted on the calendar, as some days have 23 or 25 hours. */
 export function lastDays(n: number, now = Date.now()): number[] {
-  return Array.from({ length: n }, (_, i) => {
-    const day = new Date(now)
-    day.setHours(0, 0, 0, 0)
-    day.setDate(day.getDate() - (n - 1 - i))
-    return day.getTime()
-  })
+  const today = new Date(now)
+  return Array.from({ length: n }, (_, i) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - (n - 1 - i)).getTime())
 }
 
-/** All 24 hourly bucket starts (00:00–23:00) for a single calendar day. */
-export function lastHours(dayStart: number): number[] {
-  return Array.from({ length: 24 }, (_, hour) => {
-    const d = new Date(dayStart)
-    d.setHours(hour, 0, 0, 0)
-    return d.getTime()
-  })
-}
+/** When each of the 24 hours of a calendar day began. */
+export const lastHours = (day: number): number[] => Array.from({ length: 24 }, (_, hour) => new Date(day).setHours(hour, 0, 0, 0))
 
-export interface DayUse {
-  ts: number
-  requests: number
-  tokens: TokenUse
-}
-
-/** A request counts in the latest bucket at or before its timestamp. */
-export function perBucket(rows: UsageRow[], starts: number[], end?: number): DayUse[] {
-  const list = starts.map((ts): DayUse => ({ ts, requests: 0, tokens: NO_TOKENS }))
+/** What was used in each bucket. A request counts in the latest one that began before it, and hours stop at midnight. */
+export function perBucket(rows: UsageRow[], starts: number[], hourly = false) {
+  const list = starts.map((ts) => ({ ts, requests: 0, tokens: NO_TOKENS }))
+  const end = hourly && starts.length ? new Date(starts[0]!).setHours(24, 0, 0, 0) : Infinity
   for (const row of rows) {
-    if (end !== undefined && row.ts >= end) continue
-    const bucket = list.findLast((d) => d.ts <= row.ts)
+    const bucket = row.ts < end && list.findLast((d) => d.ts <= row.ts)
     if (!bucket) continue
     bucket.requests++
     bucket.tokens = addTokens(bucket.tokens, row.tokens)
@@ -39,39 +23,18 @@ export function perBucket(rows: UsageRow[], starts: number[], end?: number): Day
   return list
 }
 
-/** A request counts on the day it was sent. */
-export const perDay = (rows: UsageRow[], days: number[]): DayUse[] => perBucket(rows, days)
-
-/** A request counts in the hour (00:00–23:00) it was sent. */
-export function perHour(rows: UsageRow[], hours: number[]): DayUse[] {
-  if (!hours.length) return []
-  const next = new Date(hours[0]!)
-  next.setDate(next.getDate() + 1)
-  next.setHours(0, 0, 0, 0)
-  return perBucket(rows, hours, next.getTime())
-}
-
-export function providerBuckets(rows: UsageRow[], starts: number[], provider: (id: string) => string, hourly = false) {
+export function perProvider(rows: UsageRow[], starts: number[], provider: (id: string) => string, hourly = false) {
   const groups = new Map<string, UsageRow[]>(AGENTS.map((id) => [id, []]))
   for (const row of rows) {
     const raw = provider(row.sessionId)
     const id = raw === 'codex' ? 'chatgpt' : raw
-    if (!groups.has(id)) groups.set(id, [])
-    groups.get(id)!.push(row)
+    if (!groups.get(id)?.push(row)) groups.set(id, [row])
   }
-  const bucket = hourly ? perHour : perDay
-  return [...groups].filter(([, data]) => data.length > 0).map(([id, data]) => ({
-    id,
-    name: AGENT_NAMES[id as keyof typeof AGENT_NAMES] ?? id,
-    values: bucket(data, starts).map((d) => usedTokens(d.tokens)),
+  return [...groups].filter(([, own]) => own.length).map(([id, own]) => ({
+    id, name: AGENT_NAMES[id as keyof typeof AGENT_NAMES] ?? id,
+    values: perBucket(own, starts, hourly).map((d) => usedTokens(d.tokens)),
   }))
 }
-
-export const providerDays = (rows: UsageRow[], days: number[], provider: (id: string) => string) =>
-  providerBuckets(rows, days, provider, false)
-
-export const providerHours = (rows: UsageRow[], hours: number[], provider: (id: string) => string) =>
-  providerBuckets(rows, hours, provider, true)
 
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
 

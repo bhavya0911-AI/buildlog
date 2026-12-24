@@ -16,7 +16,7 @@ const ROUTINE_FULL =
   /^(?:git (?:status|log|diff|show|branch|remote|rev-parse|config --get|ls-files|blame|fetch)\b|sed -n\b|curl\b|(?:node|npm|pnpm|yarn|bun|python3?|claude|git|gh|vercel) (?:-v|--version|-V|whoami|auth status|ls|list|view|root|config get)\b|gh (?:auth status|repo view|pr view|pr list|api)\b)/
 
 /** Remove heredoc bodies, so their contents are never mistaken for commands. */
-export function stripHeredocs(command: string): string {
+function stripHeredocs(command: string): string {
   return command.replace(/<<-?\s*(['"]?)([A-Za-z_][\w-]*)\1([^\n]*)\n[\s\S]*?\n\s*\2(?=\s|$|\))/g, '<<$2$3')
 }
 
@@ -26,7 +26,7 @@ const split = (command: string): string[] =>
     .replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, (quoted) => quoted.replace(/[;&|\n]/g, ' '))
     .split(/\s*(?:&&|\|\||;|\||\n|(?<![>&\d])&(?![>&\d]))\s*/)
 
-export function commandSegments(command: string): string[] {
+function commandSegments(command: string): string[] {
   return split(stripHeredocs(command))
     .map((part) => part.replace(/^[({\s]+/, '').replace(/^[A-Za-z_]\w*="?\$\((?!\()/, '').replace(/^(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|(?!["'])\S*)\s+)+/, '').trim())
     .filter((part) => part && !part.startsWith('#') && !/^[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)$/.test(part))
@@ -100,7 +100,7 @@ export function describeResult(kind: ActivityKind, output: string, outcome: Outc
   return null
 }
 
-export interface ShellFileOp {
+interface ShellFileOp {
   path: string
   kind: FileChangeKind
   /** Full contents, when a quoted heredoc spelled them out. */

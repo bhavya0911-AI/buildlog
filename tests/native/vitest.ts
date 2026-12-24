@@ -104,12 +104,12 @@ const matches = (test: (value: any) => boolean): Matcher => ({ [matcher]: test }
 expect.stringContaining = (part: string) => matches((v) => typeof v === 'string' && v.includes(part))
 expect.arrayContaining = (parts: unknown[]) => matches((v) => Array.isArray(v) && parts.every((p) => v.some((w) => same(w, p))))
 expect.objectContaining = (part: object) => matches((v) => same(v, part, true))
-expect.poll = (get: () => unknown, { timeout = 1_000 } = {}) => ({
+expect.poll = (get: () => unknown, { timeout = 1_000, interval = 50 } = {}) => ({
   toBe: async (want: unknown) => {
     const end = Date.now() + timeout
     while (!Object.is(await get(), want)) {
       if (Date.now() > end) throw new Error(`timed out waiting for ${show(want)}, last was ${show(await get())}`)
-      await new Promise((r) => setTimeout(r, 25))
+      await new Promise((r) => setTimeout(r, interval))
     }
   },
 })

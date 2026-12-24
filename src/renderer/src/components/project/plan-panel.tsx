@@ -1,19 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react'
-import { ClipboardCopyIcon, HeadingIcon, ListIcon, SquareCheckIcon, TriangleAlertIcon, TypeIcon } from 'lucide-react'
-import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { ClipboardCopyIcon, HeadingIcon, ListIcon, SquareCheckIcon, TypeIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
-import { Skeleton } from '@/components/ui/skeleton'
-import { toast } from '@/components/ui/toast'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { Loading, Message, Trouble } from '@/components/pieces'
+import { errorText, undoable } from '@/lib/notify'
 import { isMac, mod } from '@/components/hint'
-import { Message } from '@/components/home'
 import { copyForClaude, PlanCopy } from '@/components/project/plan-copy'
 import { PlanDone } from '@/components/project/plan-done'
 import { PlanGrip } from '@/components/project/plan-grip'
 import { PlanTaskItem } from '@/components/project/plan-item'
-import { errorText } from '@/hooks/use-ai-job'
 import { blockKind, doneItems, highlighted, planExtensions, restoreDone, setBlock, setDone, settleTicks, type BlockKind } from '@/lib/plan-editor'
 import { planPicks, type PlanDoc } from '@shared/plan'
 import type { ProjectSummary } from '@shared/types'
@@ -22,7 +19,7 @@ const FRESH: PlanDoc = { type: 'doc', content: [{ type: 'taskList', content: [{ 
 const KINDS: [BlockKind, string, typeof ListIcon][] = [['task', 'Checkbox', SquareCheckIcon], ['bullet', 'Bullet', ListIcon], ['heading', 'Heading', HeadingIcon], ['text', 'Text', TypeIcon]]
 
 /** The plan belongs to the project. Its sessions open the same one. */
-export type PlanOwner = Pick<ProjectSummary, 'id' | 'name'>
+type PlanOwner = Pick<ProjectSummary, 'id' | 'name'>
 
 export function PlanPanel({ project }: { project: PlanOwner }) {
   const [plan, setPlan] = useState<PlanDoc | null>(null)
@@ -36,12 +33,7 @@ export function PlanPanel({ project }: { project: PlanOwner }) {
   }, [project.id])
 
   if (error) return <Message title="The plan could not be loaded" text={error} />
-  if (!plan)
-    return (
-      <div className="flex w-full max-w-3xl flex-1 flex-col gap-4 border-t px-5 pt-16 md:px-8" aria-busy="true" aria-label="Loading the plan">
-        {['w-1/2', 'w-2/3', 'w-2/5'].map((width) => <Skeleton key={width} className={`h-5 ${width}`} />)}
-      </div>
-    )
+  if (!plan) return <Loading label="Loading the plan" />
   return <PlanEditor project={project} plan={plan} />
 }
 
@@ -137,16 +129,8 @@ function PlanEditor({ project, plan }: { project: PlanOwner; plan: PlanDoc }) {
     const entry = done[at]
     if (!entry) return
     editor.commands.command(({ state, dispatch }) => setDone((now) => now.filter((d) => d.id !== id))(state, dispatch))
-    const note = toast.add({
-      title: 'Deleted from the plan',
-      type: 'success',
-      actionProps: {
-        children: 'Undo',
-        onClick: () => {
-          toast.close(note)
-          if (!editor.isDestroyed) editor.commands.command(({ state, dispatch }) => setDone((now) => now.toSpliced(at, 0, entry))(state, dispatch))
-        },
-      },
+    undoable('Deleted from the plan', () => {
+      if (!editor.isDestroyed) editor.commands.command(({ state, dispatch }) => setDone((now) => now.toSpliced(at, 0, entry))(state, dispatch))
     })
   }
 
@@ -169,14 +153,7 @@ function PlanEditor({ project, plan }: { project: PlanOwner; plan: PlanDoc }) {
 
       <div className="scroll-area min-h-0 flex-1">
         <div data-plan-page className="flex min-h-full w-full max-w-3xl flex-col px-5 pt-6 pb-16 md:px-8">
-          {failed && (
-            <Alert variant="destructive" className="mb-6">
-              <TriangleAlertIcon />
-              <AlertTitle>Your last changes are not saved</AlertTitle>
-              <AlertDescription>{failed}</AlertDescription>
-              <AlertAction><Button variant="outline" size="xs" onClick={save}>Try again</Button></AlertAction>
-            </Alert>
-          )}
+          {failed && <Trouble className="mb-6" title="Your last changes are not saved" text={failed} action="Try again" onAction={save} />}
           {/* Here ⌘B means bold. Elsewhere it hides the sidebar. */}
           <div ref={page} className="relative -ml-6 pl-6" onKeyDown={(e) => { if (e.key === 'b' && (e.metaKey || e.ctrlKey)) e.stopPropagation() }}>
             <EditorContent editor={editor} />

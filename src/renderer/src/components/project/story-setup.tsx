@@ -2,12 +2,12 @@ import { useEffect, useId, useMemo, useState } from 'react'
 import { GitForkIcon, HistoryIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Field, FieldContent, FieldDescription, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { Message } from '@/components/home'
-import { errorText } from '@/hooks/use-ai-job'
+import { FieldRow, Message } from '@/components/pieces'
+import { errorText } from '@/lib/notify'
 import { count, date, range, whole } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { ProjectSummary, StoryCandidate, StoryEstimate, StoryOptions, StorySetup } from '@shared/types'
@@ -19,6 +19,7 @@ interface StorySetupProps {
 }
 
 export function StorySetupView({ project, onCancel, onGenerate }: StorySetupProps) {
+  const id = useId()
   const [setup, setSetup] = useState<StorySetup | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
@@ -110,7 +111,21 @@ export function StorySetupView({ project, onCancel, onGenerate }: StorySetupProp
             </section>
           )}
 
-          <Extras {...{ context, setContext, includeInterview, setIncludeInterview, readAgain, setReadAgain, hasStory: setup.hasStory }} />
+          <section className="flex flex-col gap-6">
+            <Field>
+              <FieldLabel htmlFor={`${id}-context`}>Anything the sessions do not show? (optional)</FieldLabel>
+              <Textarea id={`${id}-context`} value={context} onChange={(e) => setContext(e.target.value)} className="min-h-20" aria-describedby={`${id}-help`} />
+              <FieldDescription id={`${id}-help`}>For example who it was for, or what happened after you shipped it. Claude takes this as fact.</FieldDescription>
+            </Field>
+            <FieldRow htmlFor={`${id}-interview`} label="Interview notes" text="Talking points from the history, and what you need to add yourself.">
+              <Switch id={`${id}-interview`} checked={includeInterview} onCheckedChange={setIncludeInterview} />
+            </FieldRow>
+            {setup.hasStory && (
+              <FieldRow htmlFor={`${id}-again`} label="Read every session again" text="Claude normally reuses its notes on sessions that have not changed. Turn this on if the last story misunderstood something.">
+                <Switch id={`${id}-again`} checked={readAgain} onCheckedChange={setReadAgain} />
+              </FieldRow>
+            )}
+          </section>
         </div>
       </div>
       <footer className="scroll-area-header shrink-0 border-t">
@@ -154,44 +169,5 @@ function Candidate({ candidate: c, checked, onChange }: { candidate: StoryCandid
         <span className="text-sm leading-5.5 text-muted-foreground tabular-nums">{c.requests}</span>
       </label>
     </li>
-  )
-}
-
-interface ExtrasProps {
-  context: string
-  setContext: (text: string) => void
-  includeInterview: boolean
-  setIncludeInterview: (on: boolean) => void
-  readAgain: boolean
-  setReadAgain: (on: boolean) => void
-  hasStory: boolean
-}
-
-function Extras({ context, setContext, includeInterview, setIncludeInterview, readAgain, setReadAgain, hasStory }: ExtrasProps) {
-  const id = useId()
-  return (
-    <section className="flex flex-col gap-6">
-      <Field>
-        <FieldLabel htmlFor={`${id}-context`}>Anything the sessions do not show? (optional)</FieldLabel>
-        <Textarea id={`${id}-context`} value={context} onChange={(e) => setContext(e.target.value)} className="min-h-20" aria-describedby={`${id}-help`} />
-        <FieldDescription id={`${id}-help`}>For example who it was for, or what happened after you shipped it. Claude takes this as fact.</FieldDescription>
-      </Field>
-      <Field orientation="horizontal">
-        <FieldContent>
-          <FieldLabel htmlFor={`${id}-interview`}>Interview notes</FieldLabel>
-          <FieldDescription>Talking points from the history, and what you need to add yourself.</FieldDescription>
-        </FieldContent>
-        <Switch id={`${id}-interview`} checked={includeInterview} onCheckedChange={setIncludeInterview} />
-      </Field>
-      {hasStory && (
-        <Field orientation="horizontal">
-          <FieldContent>
-            <FieldLabel htmlFor={`${id}-again`}>Read every session again</FieldLabel>
-            <FieldDescription>Claude normally reuses its notes on sessions that have not changed. Turn this on if the last story misunderstood something.</FieldDescription>
-          </FieldContent>
-          <Switch id={`${id}-again`} checked={readAgain} onCheckedChange={setReadAgain} />
-        </Field>
-      )}
-    </section>
   )
 }

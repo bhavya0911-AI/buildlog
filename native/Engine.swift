@@ -263,7 +263,7 @@ final class Engine {
 
     define("watch") { [unowned self] c in
       let watcher = id()
-      watchers[watcher] = try Watcher(path: c.string(0)) { [weak self] in self?.post { [weak self] in self?.call("__watch", watcher) } }
+      watchers[watcher] = try Watcher(path: c.string(0)) { [weak self] names in self?.post { [weak self] in self?.call("__watch", watcher, names) } }
       return c.make(watcher)
     }
     define("unwatch") { [unowned self] c in

@@ -1,6 +1,6 @@
 /** The arithmetic behind long lists: which rows are on the page, and how much room stands in for the rest. */
 export interface Group { key: string; ids: string[] }
-export interface Layout {
+interface Layout {
   /** Top of each group, and of each row in it, from the top of the list. */
   groups: { top: number; height: number; rows: number[] }[]
   places: Map<string, { group: number; row: number }>

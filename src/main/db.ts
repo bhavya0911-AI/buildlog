@@ -7,20 +7,22 @@ import { knownTheme } from '@shared/types'
 import { DEFAULT_CHAT, DEFAULT_MODELS } from '@shared/chat'
 import { FIELD_RANK, searchTerms } from '@shared/search'
 import { EMPTY_PLAN, mergePlanDocs, type PlanDoc } from '@shared/plan'
-import { usedTokens, windowFor, type PlanLimits, type ProviderLimits, type TokenUse, type UsageRow } from '@shared/usage'
+import { sumTokens, usedTokens, windowFor, type PlanLimits, type ProviderLimits, type TokenUse, type UsageRow } from '@shared/usage'
 import { labelOf } from './whats-new'
 import type { FinalEntry } from './transcript/finalize'
 import type { ParserState, SessionMeta } from './transcript/parser'
 
 const parseList = <T>(raw: string | null | undefined): T[] => {
-  if (!raw) return []
   try {
-    const v = JSON.parse(raw)
+    const v = JSON.parse(raw || '[]')
     return Array.isArray(v) ? v : []
   } catch {
     return []
   }
 }
+/** A name as it is kept: on one line, and not endless. */
+export const cleanName = (name: unknown): string => (typeof name === 'string' ? name.replace(/\s+/g, ' ').trim().slice(0, 120) : '')
+const modelNames = (list: unknown[]): string[] => [...new Set(list.map((m) => (typeof m === 'string' ? m.trim() : '')))].filter((m) => m && m !== '<synthetic>' && m !== 'default')
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -36,11 +38,13 @@ CREATE TABLE IF NOT EXISTS entries (
   PRIMARY KEY (session, id)
 );
 CREATE INDEX IF NOT EXISTS entries_order ON entries (session, seq);
+CREATE INDEX IF NOT EXISTS entries_counted ON entries (session, seq) WHERE counted = 1;
 CREATE TABLE IF NOT EXISTS files (
   session TEXT NOT NULL, entry TEXT NOT NULL, id TEXT NOT NULL, agent TEXT NOT NULL DEFAULT '', path TEXT, display TEXT, kind TEXT, evidence TEXT, via TEXT,
   adds INTEGER, dels INTEGER, patch TEXT, truncated INTEGER, note TEXT, note_source TEXT, ts INTEGER,
   PRIMARY KEY (session, entry, id)
 );
+CREATE INDEX IF NOT EXISTS files_path ON files (session, path);
 CREATE TABLE IF NOT EXISTS activities (
   session TEXT NOT NULL, entry TEXT NOT NULL, id TEXT NOT NULL, agent TEXT NOT NULL DEFAULT '', tool TEXT, kind TEXT, title TEXT, description TEXT,
   outcome TEXT, result TEXT, output TEXT, routine INTEGER, resolved_by TEXT, ts INTEGER, duration INTEGER,
@@ -80,7 +84,7 @@ export interface StoryData {
   checkedAt: number | null
 }
 
-export interface StoryDocRow {
+interface StoryDocRow {
   kind: StoryDocKind
   markdown: string
   written: string
@@ -96,8 +100,15 @@ const SEARCH_FIELDS: SearchField[] = ['request', 'summary', 'reply', 'file', 'co
 const SNIPPET_WORDS: Record<SearchField, number> = { request: 16, summary: 16, reply: 16, file: 10, command: 12 }
 
 type Row = Record<string, any>
+type Names = Record<'project' | 'session', Map<string, string>>
+
+const SNIPPETS = SEARCH_FIELDS.map((f, i) => `snippet(search, ${i + 2}, char(1), char(2), '…', ${SNIPPET_WORDS[f]}) ${f}`).join(', ')
+function toHit(r: Row): SearchHit {
+  const field = SEARCH_FIELDS.find((f) => String(r[f] ?? '').includes('\u0001')) ?? 'request'
+  return { sessionId: r.session, entryId: r.entry, seq: r.seq, ts: r.ts, snippet: String(r[field]).replace(/\s+/g, ' ').trim(), field }
+}
 const LIVE_WINDOW = 5 * 60_000
-export const PROMPT_PREVIEW = 900
+const PROMPT_PREVIEW = 900
 /** The name of the project list in `places`. Every other list there is a project, named by its folder. */
 export const PROJECTS = 'projects'
 
@@ -159,35 +170,44 @@ export class Store {
   /* ------------------------------------------------------------- writing */
 
   cursors(): Map<string, SessionCursor> {
-    const rows = this.sql('SELECT id, path, size, mtime, offset, print, agents, parser, missing, error FROM sessions').all() as Row[]
-    return new Map(rows.map((r) => [r.id, { ...r, missing: !!r.missing } as unknown as SessionCursor]))
+    return new Map(this.all('SELECT id, path, size, mtime, offset, print, agents, parser, missing, error FROM sessions').map((r) => [r.id, { ...r, missing: !!r.missing } as unknown as SessionCursor]))
+  }
+
+  /** Adds one row, given by column. One with the same key is replaced, or with `key` changed in place, where `merge` says how. */
+  private put(table: string, row: Row, key?: string, merge: Record<string, string> = {}): void {
+    const columns = Object.keys(row)
+    this.sql(`INSERT ${key ? '' : 'OR REPLACE '}INTO ${table} (${columns}) VALUES (${columns.map(() => '?')})
+      ${key ? `ON CONFLICT (${key}) DO UPDATE SET ${columns.map((c) => `${c} = ${merge[c] ?? `excluded.${c}`}`)}` : ''}`).run(...Object.values(row))
+  }
+
+  private one(text: string, ...values: (string | number | null)[]): Row | undefined {
+    return this.sql(text).get(...values) as Row | undefined
+  }
+
+  private all<T = Row>(text: string, ...values: (string | number | null)[]): T[] {
+    return this.sql(text).all(...values) as unknown as T[]
   }
 
   codexThread(session: string): string | null {
-    const row = this.sql("SELECT state FROM sessions WHERE id = ? AND app = 'chatgpt'").get(session) as Row | undefined
+    const row = this.one("SELECT state FROM sessions WHERE id = ? AND app = 'chatgpt'", session)
     return row?.state ? JSON.parse(row.state).native : null
   }
 
   parserState(session: string): ParserState | null {
-    const row = this.sql('SELECT state FROM sessions WHERE id = ?').get(session) as Row | undefined
     try {
-      return row?.state ? JSON.parse(row.state) : null
+      return JSON.parse(this.one('SELECT state FROM sessions WHERE id = ?', session)?.state || 'null')
     } catch {
       return null
     }
   }
 
   saveSession(id: string, s: { project: string; title: string; titleSource: string; meta: SessionMeta; path: string; size: number; mtime: number; offset: number; print: string; agents: string; parser: number; state: string; app: SessionApp }): void {
-    this.sql(`INSERT INTO sessions (id, project, title, title_source, started_at, updated_at, fork_of, version, branch, compactions, skipped, path, size, mtime, offset, print, agents, parser, state, synced_at, app, missing, error)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,NULL)
-      ON CONFLICT(id) DO UPDATE SET project=excluded.project, title=excluded.title, title_source=excluded.title_source, started_at=MIN(COALESCE(started_at, excluded.started_at), excluded.started_at),
-        updated_at=excluded.updated_at, fork_of=excluded.fork_of, version=excluded.version, branch=excluded.branch, compactions=excluded.compactions, skipped=excluded.skipped, path=excluded.path, size=excluded.size,
-        mtime=excluded.mtime, offset=excluded.offset, print=excluded.print, agents=excluded.agents, parser=excluded.parser, state=excluded.state, synced_at=excluded.synced_at, app=excluded.app, missing=0, error=NULL`).run(
-      id, s.project, s.title, s.titleSource, s.meta.startedAt, s.meta.updatedAt, s.meta.forkedFrom, s.meta.version, s.meta.gitBranch, s.meta.compactions, s.meta.skippedLines,
-      s.path, s.size, s.mtime, s.offset, s.print, s.agents, s.parser, s.state, Date.now(), s.app,
-    )
-    const { context } = s.meta
-    if (context) this.sql('INSERT OR REPLACE INTO contexts (session, used, model, at) VALUES (?,?,?,?)').run(id, context.used, context.model, context.ts)
+    const { project, title, titleSource, meta, ...rest } = s
+    this.put('sessions', {
+      id, project, title, title_source: titleSource, started_at: meta.startedAt, updated_at: meta.updatedAt, fork_of: meta.forkedFrom, version: meta.version, branch: meta.gitBranch, compactions: meta.compactions, skipped: meta.skippedLines,
+      ...rest, synced_at: Date.now(), missing: 0, error: null,
+    }, 'id', { started_at: 'MIN(COALESCE(started_at, excluded.started_at), excluded.started_at)' })
+    if (meta.context) this.put('contexts', { session: id, used: meta.context.used, model: meta.context.model, at: meta.context.ts })
   }
 
   setMissing(id: string, missing: boolean): void {
@@ -196,8 +216,7 @@ export class Store {
 
   setError(id: string, path: string, message: string): void {
     if (this.isDeleted(id)) return
-    this.sql(`INSERT INTO sessions (id, project, path, error, size, mtime, offset, print, parser, synced_at) VALUES (?, '', ?, ?, 0, 0, 0, '', 0, ?)
-      ON CONFLICT(id) DO UPDATE SET error = excluded.error`).run(id, path, message, Date.now())
+    this.put('sessions', { id, project: '', path, error: message, size: 0, mtime: 0, offset: 0, print: '', parser: 0, synced_at: Date.now() }, 'id', Object.fromEntries(['project', 'path', 'size', 'mtime', 'offset', 'print', 'parser', 'synced_at'].map((c) => [c, c])))
   }
 
   forgetSession(id: string): void {
@@ -212,18 +231,14 @@ export class Store {
   }
 
   entryIds(session: string): string[] {
-    return (this.sql('SELECT id FROM entries WHERE session = ? ORDER BY seq').all(session) as Row[]).map((r) => r.id)
+    return this.all('SELECT id FROM entries WHERE session = ? ORDER BY seq', session).map((r) => r.id)
   }
 
   saveEntry(session: string, e: FinalEntry): void {
-    this.sql(`INSERT INTO entries (session, id, seq, kind, ts, end_ts, prompt, images, queued, rewound, interrupted, failed, finished, counted, summary, summary_source, types, report, narrative, points, decisions, agents)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT (session, id) DO UPDATE SET seq=excluded.seq, kind=excluded.kind, end_ts=excluded.end_ts, prompt=excluded.prompt, images=excluded.images, queued=excluded.queued, rewound=MAX(rewound, excluded.rewound),
-        interrupted=excluded.interrupted, failed=excluded.failed, finished=excluded.finished, counted=excluded.counted, summary=excluded.summary, summary_source=excluded.summary_source, types=excluded.types,
-        report=excluded.report, narrative=excluded.narrative, points=excluded.points, decisions=excluded.decisions, agents=excluded.agents`).run(
-      session, e.id, e.seq, e.kind, e.ts, e.endTs, e.prompt, e.imageCount, +e.queued, +e.rewound, +e.interrupted, +e.failed, +e.finished, +e.counted, e.summary, e.summarySource,
-      JSON.stringify(e.types), e.report, e.narrative, JSON.stringify(e.points), JSON.stringify(e.decisions), JSON.stringify(e.agents),
-    )
+    this.put('entries', {
+      session, id: e.id, seq: e.seq, kind: e.kind, ts: e.ts, end_ts: e.endTs, prompt: e.prompt, images: e.imageCount, queued: +e.queued, rewound: +e.rewound, interrupted: +e.interrupted, failed: +e.failed, finished: +e.finished, counted: +e.counted,
+      summary: e.summary, summary_source: e.summarySource, types: JSON.stringify(e.types), report: e.report, narrative: e.narrative, points: JSON.stringify(e.points), decisions: JSON.stringify(e.decisions), agents: JSON.stringify(e.agents),
+    }, 'session, id', { ts: 'ts', rewound: 'MAX(rewound, excluded.rewound)' })
     this.sql("DELETE FROM files WHERE session = ? AND entry = ? AND agent = ''").run(session, e.id)
     this.sql("DELETE FROM activities WHERE session = ? AND entry = ? AND agent = ''").run(session, e.id)
     this.saveWork(session, e.id, e.files, e.activities, '')
@@ -243,36 +258,37 @@ export class Store {
   private saveTokens(session: string, entry: string, agent: string, t: TokenUse, models?: string[]): void {
     if (agent) this.sql('DELETE FROM tokens WHERE session = ? AND agent = ?').run(session, agent)
     else this.sql("DELETE FROM tokens WHERE session = ? AND entry = ? AND agent = ''").run(session, entry)
-    const clean = [...new Set((models ?? []).filter((m) => m && m !== '<synthetic>' && m !== 'default'))]
-    if (t.read || t.written || t.reused) this.sql('INSERT INTO tokens (session, entry, agent, read, written, reused, cost_usd, priced_tokens, model) VALUES (?,?,?,?,?,?,?,?,?)').run(session, entry, agent, t.read, t.written, t.reused, t.costUsd ?? null, t.pricedTokens ?? null, clean.length ? JSON.stringify(clean) : null)
+    const clean = modelNames(models ?? [])
+    if (usedTokens(t)) this.put('tokens', { session, entry, agent, read: t.read, written: t.written, reused: t.reused, cost_usd: t.costUsd ?? null, priced_tokens: t.pricedTokens ?? null, model: clean.length ? JSON.stringify(clean) : null })
   }
 
   private saveWork(session: string, entry: string, files: FileChange[], activities: Activity[], agent: string): void {
     for (const f of files) {
-      this.sql('INSERT OR REPLACE INTO files (session, entry, id, agent, path, display, kind, evidence, via, adds, dels, patch, truncated, note, note_source, ts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
-        session, entry, f.id, agent || (f.agentId ?? ''), f.path, f.displayPath, f.kind, f.evidence, f.via, f.additions, f.deletions, f.patch, +f.patchTruncated, f.note, f.noteSource, f.ts)
+      this.put('files', {
+        session, entry, id: f.id, agent: agent || (f.agentId ?? ''), path: f.path, display: f.displayPath, kind: f.kind, evidence: f.evidence, via: f.via, adds: f.additions, dels: f.deletions,
+        patch: f.patch, truncated: +f.patchTruncated, note: f.note, note_source: f.noteSource, ts: f.ts,
+      })
     }
     for (const a of activities) {
-      this.sql('INSERT OR REPLACE INTO activities (session, entry, id, agent, tool, kind, title, description, outcome, result, output, routine, resolved_by, ts, duration) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
-        session, entry, a.id, agent || (a.agentId ?? ''), a.tool, a.kind, a.title, a.description, a.outcome, a.result, a.output, +a.routine, a.resolvedBy, a.ts, a.durationMs)
+      this.put('activities', {
+        session, entry, id: a.id, agent: agent || (a.agentId ?? ''), tool: a.tool, kind: a.kind, title: a.title, description: a.description, outcome: a.outcome, result: a.result, output: a.output,
+        routine: +a.routine, resolved_by: a.resolvedBy, ts: a.ts, duration: a.durationMs,
+      })
     }
   }
 
   private reindex(): void {
-    const all = this.db.prepare('SELECT session, id FROM entries').all() as Row[]
-    if (!all.length) return
-    this.transaction(() => {
-      for (const r of all) this.indexEntry(r.session, r.id)
-    })
+    const all = this.all('SELECT session, id FROM entries')
+    if (all.length) this.transaction(() => all.forEach((r) => this.indexEntry(r.session, r.id)))
   }
 
   private indexEntry(session: string, id: string): void {
-    const e = this.sql('SELECT rowid, prompt, summary, narrative FROM entries WHERE session = ? AND id = ?').get(session, id) as Row | undefined
+    const e = this.one('SELECT rowid, prompt, summary, narrative FROM entries WHERE session = ? AND id = ?', session, id)
     if (!e) return
-    const files = (this.sql('SELECT DISTINCT display FROM files WHERE session = ? AND entry = ?').all(session, id) as Row[]).map((r) => r.display).join('\n')
-    const commands = (this.sql('SELECT title FROM activities WHERE session = ? AND entry = ? AND routine = 0').all(session, id) as Row[]).map((r) => String(r.title).slice(0, 600)).join('\n')
+    const file = this.all('SELECT DISTINCT display FROM files WHERE session = ? AND entry = ?', session, id).map((r) => r.display).join('\n')
+    const command = this.all('SELECT title FROM activities WHERE session = ? AND entry = ? AND routine = 0', session, id).map((r) => String(r.title).slice(0, 600)).join('\n')
     this.sql('DELETE FROM search WHERE rowid = ?').run(e.rowid)
-    this.sql('INSERT INTO search (rowid, session, entry, request, summary, reply, file, command) VALUES (?,?,?,?,?,?,?,?)').run(e.rowid, session, id, e.prompt, e.summary ?? '', e.narrative ?? '', files, commands)
+    this.put('search', { rowid: e.rowid, session, entry: id, request: e.prompt, summary: e.summary ?? '', reply: e.narrative ?? '', file, command })
   }
 
   setSeq(session: string, id: string, seq: number): void {
@@ -280,7 +296,7 @@ export class Store {
   }
 
   firstPrompt(session: string): string | null {
-    return (this.sql("SELECT prompt FROM entries WHERE session = ? AND counted = 1 AND prompt <> '' ORDER BY seq LIMIT 1").get(session) as Row | undefined)?.prompt ?? null
+    return this.one("SELECT prompt FROM entries WHERE session = ? AND counted = 1 AND prompt <> '' ORDER BY seq LIMIT 1", session)?.prompt ?? null
   }
 
   clearRewinds(session: string, fromSeq: number): void {
@@ -292,16 +308,16 @@ export class Store {
   }
 
   entryForAgent(session: string, agent: string, ts: number): string | null {
-    const rows = this.sql('SELECT id, agents, ts FROM entries WHERE session = ? ORDER BY seq').all(session) as Row[]
+    const rows = this.all('SELECT id, agents, ts FROM entries WHERE session = ? ORDER BY seq', session)
     return (rows.find((r) => agent in JSON.parse(r.agents || '{}')) ?? rows.filter((r) => r.ts <= ts).at(-1) ?? rows[0])?.id ?? null
   }
 
   /* ------------------------------------------------------------- reading */
 
-  private sessionRow(r: Row, live: ReadonlySet<string>, syncing: ReadonlySet<string>, windows: Record<string, number>, names: { projects: Map<string, string>; sessions: Map<string, string> }): SessionSummary {
+  private sessionRow(r: Row, live: ReadonlySet<string>, syncing: ReadonlySet<string>, windows: Record<string, number>, names: Names): SessionSummary {
     const state: SyncState = r.error ? 'error' : r.missing ? 'archived' : syncing.has(r.id) ? 'syncing' : live.has(r.id) || Date.now() - r.mtime < LIVE_WINDOW ? 'live' : 'synced'
-    const customTitle = names.sessions.get(r.id)
-    const customProject = names.projects.get(r.project)
+    const customTitle = names.session.get(r.id)
+    const customProject = names.project.get(r.project)
     return {
       id: r.id, projectId: r.project, projectName: customProject ?? projectName(r.project), title: customTitle ?? (r.title || 'Untitled session'), titleSource: customTitle ? 'custom' : (r.title_source ?? 'prompt'), startedAt: r.started_at ?? r.mtime, updatedAt: r.updated_at ?? r.mtime,
       promptCount: r.prompts ?? 0, fileCount: r.files ?? 0, lastActivity: r.last || null, syncState: state, syncError: r.error, lastSyncedAt: r.synced_at ?? 0, sourcePath: r.path, sourceBytes: r.size ?? 0,
@@ -310,14 +326,10 @@ export class Store {
     }
   }
 
-  private customNames(): { projects: Map<string, string>; sessions: Map<string, string> } {
-    const projects = new Map<string, string>()
-    const sessions = new Map<string, string>()
-    for (const r of this.sql('SELECT kind, id, name FROM names').all() as Row[]) {
-      if (r.kind === 'project') projects.set(r.id, r.name)
-      else if (r.kind === 'session') sessions.set(r.id, r.name)
-    }
-    return { projects, sessions }
+  private customNames(): Names {
+    const names: Names = { project: new Map(), session: new Map() }
+    for (const r of this.all('SELECT kind, id, name FROM names')) names[r.kind as keyof Names]?.set(r.id, r.name)
+    return names
   }
 
   private sessionRows(where = '', ...values: string[]): Row[] {
@@ -330,12 +342,12 @@ export class Store {
   }
 
   /** Two folders can share a name. Then enough of the path is shown to tell them apart. Asks for every folder with something in it. */
-  private nameFor(names: { projects: Map<string, string> }): (project: string) => string {
-    const folders = this.sql("SELECT DISTINCT project FROM sessions s WHERE (error IS NOT NULL AND error <> '') OR EXISTS (SELECT 1 FROM entries e WHERE e.session = s.id AND e.counted = 1)").all() as Row[]
-    const plain = (id: string) => names.projects.get(id) ?? projectName(id)
+  private nameFor(names: Names): (project: string) => string {
+    const folders = this.all("SELECT DISTINCT project FROM sessions s WHERE (error IS NOT NULL AND error <> '') OR EXISTS (SELECT 1 FROM entries e WHERE e.session = s.id AND e.counted = 1)")
+    const plain = (id: string) => names.project.get(id) ?? projectName(id)
     const times = new Map<string, number>()
     for (const { project } of folders) times.set(plain(project), (times.get(plain(project)) ?? 0) + 1)
-    return (id) => (names.projects.has(id) || (times.get(plain(id)) ?? 0) < 2 ? plain(id) : id.split(/[\\/]/).slice(-2).join('/'))
+    return (id) => (names.project.has(id) || (times.get(plain(id)) ?? 0) < 2 ? plain(id) : id.split(/[\\/]/).slice(-2).join('/'))
   }
 
   /** Every project with its sessions, or only the one asked for. */
@@ -371,14 +383,13 @@ export class Store {
 
   private places(): Map<string, Map<string, number>> {
     const lists = new Map<string, Map<string, number>>()
-    for (const r of this.sql('SELECT list, id, place FROM places').all() as Row[]) lists.set(r.list, (lists.get(r.list) ?? new Map()).set(r.id, r.place))
+    for (const r of this.all('SELECT list, id, place FROM places')) lists.set(r.list, (lists.get(r.list) ?? new Map()).set(r.id, r.place))
     return lists
   }
 
   /** Keeps a custom Buildlog name for a project or session so syncing never overwrites it. */
   rename(kind: 'project' | 'session', id: string, name: string): void {
-    const trimmed = name.trim()
-    if (trimmed) this.sql('INSERT OR REPLACE INTO names (kind, id, name) VALUES (?,?,?)').run(kind, id, trimmed)
+    if (name.trim()) this.put('names', { kind, id, name: name.trim() })
     else this.sql('DELETE FROM names WHERE kind = ? AND id = ?').run(kind, id)
   }
 
@@ -386,7 +397,7 @@ export class Store {
   arrange(list: string, ids: string[]): void {
     this.transaction(() => {
       this.sql('DELETE FROM places WHERE list = ?').run(list)
-      for (const [place, id] of [...new Set(ids)].entries()) this.sql('INSERT INTO places (list, id, place) VALUES (?,?,?)').run(list, id, place)
+      for (const [place, id] of [...new Set(ids)].entries()) this.put('places', { list, id, place })
     })
   }
 
@@ -397,19 +408,16 @@ export class Store {
   }
 
   deletedSessions(): Set<string> {
-    return new Set((this.sql('SELECT session FROM deleted').all() as Row[]).map((r) => r.session))
+    return new Set(this.all('SELECT session FROM deleted').map((r) => r.session))
   }
 
   /** Removes everything Buildlog holds about these sessions, and remembers to leave them out when syncing. Claude Code's own files are never touched. */
   private removeSessions(ids: string[]): void {
     for (const id of ids) {
       this.forgetSession(id)
-      this.sql('DELETE FROM docs WHERE session = ?').run(id)
-      this.clearQuestions(id)
-      this.sql('DELETE FROM places WHERE id = ?').run(id)
-      this.sql("DELETE FROM names WHERE kind = 'session' AND id = ?").run(id)
-      this.sql('DELETE FROM sessions WHERE id = ?').run(id)
-      this.sql('INSERT OR REPLACE INTO deleted (session, at) VALUES (?,?)').run(id, Date.now())
+      for (const [table, column] of [['docs', 'session'], ['questions', 'session'], ['places', 'id'], ['sessions', 'id']]) this.sql(`DELETE FROM ${table} WHERE ${column} = ?`).run(id)
+      this.rename('session', id, '')
+      this.put('deleted', { session: id, at: Date.now() })
     }
   }
 
@@ -418,16 +426,14 @@ export class Store {
   }
 
   /** A project is the sessions of one folder, so a later session there brings it back with only that one in it. */
-  deleteProject(project: string): void {
-    const ids = this.projects().find((p) => p.id === project)?.sessions.map((s) => s.id) ?? []
+  deleteProject(project: string, unread: string[] = []): void {
+    const ids = [...new Set([...(this.projects().find((p) => p.id === project)?.sessions.map((s) => s.id) ?? []), ...unread])]
     this.transaction(() => {
       this.removeSessions(ids)
-      for (const table of ['story_docs', 'story_revisions']) this.db.prepare(`DELETE FROM ${table} WHERE story IN (SELECT id FROM stories WHERE project = ?)`).run(project)
-      this.sql('DELETE FROM stories WHERE project = ?').run(project)
-      this.sql('DELETE FROM plans WHERE project = ?').run(project)
-      this.sql('DELETE FROM project_prs WHERE project = ?').run(project)
-      this.sql('DELETE FROM places WHERE list = ? OR (list = ? AND id = ?)').run(project, PROJECTS, project)
-      this.sql("DELETE FROM names WHERE kind = 'project' AND id = ?").run(project)
+      for (const table of ['story_docs', 'story_revisions']) this.sql(`DELETE FROM ${table} WHERE story IN (SELECT id FROM stories WHERE project = ?)`).run(project)
+      for (const table of ['stories', 'project_prs']) this.sql(`DELETE FROM ${table} WHERE project = ?`).run(project)
+      this.sql('DELETE FROM places WHERE list = ?').run(project)
+      this.removePlan(project)
     })
   }
 
@@ -445,17 +451,23 @@ export class Store {
     return { ...session, projectName: this.nameFor(names)(session.projectId) }
   }
 
+  /** Whether the newest request is the one sent at `since`, with its reply read to the end. The transcript's clock may be a little off. */
+  hasReply(session: string, since: number): boolean {
+    const last = this.one('SELECT ts, finished FROM entries WHERE session = ? AND counted = 1 ORDER BY seq DESC LIMIT 1', session)
+    return !!last?.finished && last.ts >= since - 5_000
+  }
+
   entries(session: string, live = false): EntrySummary[] {
     const files = new Map<string, Row[]>()
-    for (const f of this.sql('SELECT entry, display, path, kind, evidence, adds, dels FROM files WHERE session = ? ORDER BY ts').all(session) as Row[]) {
+    for (const f of this.all('SELECT entry, display, path, kind, evidence, adds, dels FROM files WHERE session = ? ORDER BY ts', session)) {
       const known = files.get(f.entry)
       if (known) known.push(f)
       else files.set(f.entry, [f])
     }
-    const work = new Map((this.sql("SELECT entry, SUM(routine = 0) commands, SUM(outcome = 'error') errors, SUM(outcome = 'error' AND resolved_by IS NULL AND routine = 0) unresolved FROM activities WHERE session = ? GROUP BY entry").all(session) as Row[]).map((r) => [r.entry, r]))
-    const rows = this.sql('SELECT id, seq, kind, ts, end_ts, prompt, images, queued, rewound, interrupted, failed, finished, counted, summary, summary_source, types, report FROM entries WHERE session = ? ORDER BY seq').all(session) as Row[]
-    const tokens = new Map((this.sql('SELECT entry, SUM(read) read, SUM(written) written, SUM(reused) reused FROM tokens WHERE session = ? GROUP BY entry').all(session) as Row[]).map((r) => [r.entry, { read: r.read, written: r.written, reused: r.reused } as TokenUse]))
-    const own = this.sql('SELECT project, started_at FROM sessions WHERE id = ?').get(session) as Row | undefined
+    const work = new Map(this.all("SELECT entry, SUM(routine = 0) commands, SUM(outcome = 'error') errors, SUM(outcome = 'error' AND resolved_by IS NULL AND routine = 0) unresolved FROM activities WHERE session = ? GROUP BY entry", session).map((r) => [r.entry, r]))
+    const rows = this.all('SELECT id, seq, kind, ts, end_ts, prompt, images, queued, rewound, interrupted, failed, finished, counted, summary, summary_source, types, report FROM entries WHERE session = ? ORDER BY seq', session)
+    const tokens = new Map(this.all('SELECT entry, SUM(read) read, SUM(written) written, SUM(reused) reused FROM tokens WHERE session = ? GROUP BY entry', session).map((r) => [r.entry, { read: r.read, written: r.written, reused: r.reused } as TokenUse]))
+    const own = this.one('SELECT project, started_at FROM sessions WHERE id = ?', session)
     const earlier = own && this.sql('SELECT 1 FROM sessions WHERE project = ? AND started_at < ? LIMIT 1').get(own.project, own.started_at)
     const began = own && !earlier ? basename(own.project) : null
     return rows.map((r, index): EntrySummary => {
@@ -474,53 +486,44 @@ export class Store {
   }
 
   entry(session: string, id: string): EntryDetail | null {
-    const r = this.sql('SELECT id, prompt, report, points, decisions FROM entries WHERE session = ? AND id = ?').get(session, id) as Row | undefined
+    const r = this.one('SELECT id, prompt, report, points, decisions FROM entries WHERE session = ? AND id = ?', session, id)
     if (!r) return null
-    const files = (this.sql('SELECT * FROM files WHERE session = ? AND entry = ? ORDER BY ts').all(session, id) as Row[]).map((f): FileChange => ({
-      id: f.id, path: f.path, displayPath: f.display, kind: f.kind, evidence: f.evidence, via: f.via, additions: f.adds, deletions: f.dels, patch: f.patch, patchTruncated: !!f.truncated, note: f.note, noteSource: f.note_source, ts: f.ts, agentId: f.agent || null,
-    }))
-    const activities = (this.sql('SELECT * FROM activities WHERE session = ? AND entry = ? ORDER BY ts').all(session, id) as Row[]).map((a): Activity => ({
-      id: a.id, tool: a.tool, kind: a.kind, title: a.title, description: a.description, outcome: a.outcome, result: a.result, output: a.output, routine: !!a.routine, resolvedBy: a.resolved_by, ts: a.ts, durationMs: a.duration, agentId: a.agent || null,
-    }))
+    const files = this.all<FileChange>("SELECT id, path, display displayPath, kind, evidence, via, adds additions, dels deletions, patch, truncated patchTruncated, note, note_source noteSource, ts, NULLIF(agent, '') agentId FROM files WHERE session = ? AND entry = ? ORDER BY ts", session, id)
+      .map((f) => ({ ...f, patchTruncated: !!f.patchTruncated }))
+    const activities = this.all<Activity>("SELECT id, tool, kind, title, description, outcome, result, output, routine, resolved_by resolvedBy, ts, duration durationMs, NULLIF(agent, '') agentId FROM activities WHERE session = ? AND entry = ? ORDER BY ts", session, id)
+      .map((a) => ({ ...a, routine: !!a.routine }))
     return { id: r.id, prompt: r.prompt ?? '', report: r.report ?? '', points: parseList(r.points), decisions: parseList(r.decisions), files, activities }
   }
 
   /**
    * Every request's tokens, each once. A copy of a session starts with everything its original did,
    * under the same ids. Those belong to the original, whose session is the older one.
+   * With a session, only its requests are read, and any copies of them.
    */
-  usage(): UsageRow[] {
+  usage(session?: string): UsageRow[] {
     const rows = this.sql(`SELECT e.session, e.id, e.ts, SUM(t.read) read, SUM(t.written) written, SUM(t.reused) reused, SUM(t.cost_usd) cost, SUM(t.priced_tokens) priced,
-        GROUP_CONCAT(NULLIF(t.model, ''), char(10)) models, MAX(c.model) context_model, MAX(s.state) session_state
+        GROUP_CONCAT(NULLIF(t.model, ''), char(10)) models, MAX(c.model) context_model
       FROM tokens t JOIN entries e ON e.session = t.session AND e.id = t.entry JOIN sessions s ON s.id = e.session LEFT JOIN contexts c ON c.session = s.id
-      GROUP BY e.session, e.id ORDER BY s.started_at, s.fork_of IS NOT NULL, e.seq`).all() as Row[]
+      ${session === undefined ? '' : 'WHERE e.id IN (SELECT id FROM entries WHERE session = ?)'}
+      GROUP BY e.session, e.id ORDER BY s.started_at, s.fork_of IS NOT NULL, e.seq`).all(...(session === undefined ? [] : [session])) as Row[]
     const seen = new Map<string, UsageRow>()
-    const decodeModels = (raw: unknown, contextModel: unknown, state: unknown): string[] => {
-      const list: string[] = []
-      const add = (m: unknown) => {
-        if (typeof m !== 'string') return
-        const s = m.trim()
-        if (s && s !== '<synthetic>' && s !== 'default' && !list.includes(s)) list.push(s)
+    // The saved state of a session can be large, so it is only read for the few that name no model anywhere else.
+    const stateModels = new Map<string, string[]>()
+    const stateModel = (session: string): string[] => {
+      const known = stateModels.get(session) ?? modelNames([this.one("SELECT CASE WHEN json_valid(state) THEN json_extract(state, '$.model') END model FROM sessions WHERE id = ?", session)?.model])
+      stateModels.set(session, known)
+      return known
+    }
+    const modelsOf = (r: Row): string[] => {
+      for (const list of [String(r.models ?? '').split('\n').flatMap((line) => (line.startsWith('[') ? parseList(line) : line)), [r.context_model]]) {
+        const names = modelNames(list)
+        if (names.length) return names
       }
-      if (typeof raw === 'string' && raw) {
-        for (const line of raw.split('\n')) {
-          if (line.startsWith('[')) { try { for (const m of JSON.parse(line)) add(m) } catch {} }
-          else add(line)
-        }
-      }
-      if (!list.length) add(contextModel)
-      if (!list.length && typeof state === 'string' && state.startsWith('{')) {
-        try { add(JSON.parse(state).model) } catch {}
-      }
-      return list
+      return stateModel(r.session)
     }
     for (const r of rows) {
-      const tokens: TokenUse = { read: r.read, written: r.written, reused: r.reused }
-      if (r.priced) {
-        tokens.costUsd = r.cost
-        tokens.pricedTokens = r.priced
-      }
-      const models = decodeModels(r.models, r.context_model, r.session_state)
+      const tokens: TokenUse = { read: r.read, written: r.written, reused: r.reused, ...(r.priced && { costUsd: r.cost, pricedTokens: r.priced }) }
+      const models = modelsOf(r)
       const first = seen.get(r.id)
       if (!first) seen.set(r.id, { sessionId: r.session, ts: r.ts, tokens, ...(models.length && { models }) })
       // Copied while Claude was still replying: the copy may hold more of it.
@@ -532,91 +535,95 @@ export class Store {
     return [...seen.values()]
   }
 
+  /** One session's total, counted the same way as the Usage page. */
+  sessionTokens(session: string): number {
+    return usedTokens(sumTokens(this.usage(session).filter((r) => r.sessionId === session).map((r) => r.tokens)))
+  }
+
   /** Claude's closing message for every request. */
   reports(session: string): Map<string, string> {
-    return new Map((this.sql('SELECT id, report FROM entries WHERE session = ? AND report IS NOT NULL').all(session) as Row[]).map((r) => [r.id, r.report]))
+    return new Map(this.all('SELECT id, report FROM entries WHERE session = ? AND report IS NOT NULL', session).map((r) => [r.id, r.report]))
   }
 
   narrative(session: string, id: string): string {
-    return (this.sql('SELECT narrative FROM entries WHERE session = ? AND id = ?').get(session, id) as Row | undefined)?.narrative ?? ''
+    return this.one('SELECT narrative FROM entries WHERE session = ? AND id = ?', session, id)?.narrative ?? ''
   }
 
   /**
-   * Every matching request, with the place it matched best. Every word has to be there, at least as the start of a word.
-   * A request copied into a fork is kept only in the session it came from.
+   * Every matching request. Every word has to be there, at least as the start of a word.
+   * A very common word keeps its newest matches. Among those, originals come before their copies.
    */
-  private findRequests(query: string, session?: string, project?: string): (SearchHit & { score: number })[] {
-    const match = toMatch(query)
-    if (!match) return []
-    const snippets = SEARCH_FIELDS.map((f, i) => `snippet(search, ${i + 2}, char(1), char(2), '…', ${SNIPPET_WORDS[f]}) ${f}`).join(', ')
-    const rows = this.sql(`SELECT search.session, search.entry, bm25(search, ${SEARCH_WEIGHTS}) score, ${snippets}, e.seq, e.ts
+  private matches(match: string, columns: string, session?: string, project?: string): Row[] {
+    const rows = this.sql(`SELECT search.rowid, search.session, search.entry, bm25(search, ${SEARCH_WEIGHTS}) score, ${columns} e.seq, e.ts, s.started_at, s.fork_of IS NOT NULL forked
       FROM search JOIN entries e ON e.session = search.session AND e.id = search.entry JOIN sessions s ON s.id = search.session
       WHERE search MATCH ? AND (? IS NULL OR search.session = ?) AND (? IS NULL OR s.project = ?) AND s.id NOT IN (SELECT session FROM deleted)
-      ORDER BY s.fork_of IS NOT NULL, s.started_at, e.seq LIMIT 5000`).all(match, session ?? null, session ?? null, project ?? null, project ?? null) as Row[]
-    const seen = new Set<string>()
-    const hits: (SearchHit & { score: number })[] = []
-    for (const r of rows) {
-      if (!session && project === undefined && seen.has(r.entry)) continue
-      seen.add(r.entry)
-      const field = SEARCH_FIELDS.find((f) => String(r[f] ?? '').includes('\u0001')) ?? 'request'
-      hits.push({ sessionId: r.session, entryId: r.entry, seq: r.seq, ts: r.ts, snippet: String(r[field]).replace(/\s+/g, ' ').trim(), field, score: r.score })
-    }
-    return hits
+      ORDER BY e.ts DESC, forked LIMIT 5000`).all(match, session ?? null, session ?? null, project ?? null, project ?? null) as Row[]
+    return rows.sort((a, b) => a.forked - b.forked || a.started_at - b.started_at || a.seq - b.seq)
   }
 
-  /** Sessions with matching requests, each with its best few. The order is left to the caller, which also knows the names. */
+  /**
+   * Sessions with matching requests, each with its best few. The order is left to the caller, which also knows the names.
+   * A request copied into a fork is kept only in the session it came from.
+   */
   search(query: string, perSession = 3): SessionMatch[] {
-    const groups = new Map<string, (SearchHit & { score: number })[]>()
-    for (const hit of this.findRequests(query)) {
-      const list = groups.get(hit.sessionId)
-      if (list) list.push(hit)
-      else groups.set(hit.sessionId, [hit])
+    const match = toMatch(query)
+    if (!match) return []
+    const seen = new Set<string>()
+    const groups = new Map<string, Row[]>()
+    let count = 0
+    for (const r of this.matches(match, '')) {
+      if (seen.has(r.entry)) continue
+      seen.add(r.entry)
+      count++
+      const list = groups.get(r.session)
+      if (list) list.push(r)
+      else groups.set(r.session, [r])
     }
+    // Finding the matching words takes most of the time, so with many matches only the likeliest of each session are looked at.
+    const likely = [...groups.values()].flatMap((list) => (count <= 500 ? list : [...list].sort((a, b) => a.score - b.score).slice(0, perSession * 4)))
+    const texts = new Map((this.sql(`SELECT rowid, ${SNIPPETS} FROM search WHERE search MATCH ? AND rowid IN (SELECT value FROM json_each(?))`)
+      .all(match, JSON.stringify(likely.map((r) => r.rowid))) as Row[]).map((r) => [r.rowid, r]))
     return [...groups].map(([sessionId, list]) => {
-      list.sort((a, b) => FIELD_RANK[a.field] - FIELD_RANK[b.field] || a.score - b.score || b.ts - a.ts)
-      return { sessionId, best: list[0]!.field, total: list.length, hits: list.slice(0, perSession).map(({ score: _, ...hit }) => hit) }
+      const hits = list.filter((r) => texts.has(r.rowid)).map((r) => ({ ...toHit({ ...texts.get(r.rowid)!, ...r }), score: r.score as number }))
+      hits.sort((a, b) => FIELD_RANK[a.field] - FIELD_RANK[b.field] || a.score - b.score || b.ts - a.ts)
+      return { sessionId, best: hits[0]!.field, total: list.length, hits: hits.slice(0, perSession).map(({ score: _, ...hit }) => hit) }
     })
   }
 
   // The project timeline picks the visible copy of a forked request.
   searchProject(project: string, query: string): SearchHit[] {
-    return this.findRequests(query, undefined, project).map(({ score: _, ...hit }) => hit)
+    const match = toMatch(query)
+    return match ? this.matches(match, SNIPPETS + ',', undefined, project).map(toHit) : []
   }
 
   /** Every matching request in one session, newest first. */
   searchSession(session: string, query: string): SearchHit[] {
-    return this.findRequests(query, session).sort((a, b) => b.seq - a.seq).map(({ score: _, ...hit }) => hit)
+    const match = toMatch(query)
+    return match ? this.matches(match, SNIPPETS + ',', session).map(toHit).sort((a, b) => b.seq - a.seq) : []
   }
 
   /* -------------------------------------------------- documents, settings */
 
   doc(session: string): SessionDoc | null {
-    const r = this.sql('SELECT * FROM docs WHERE session = ?').get(session) as Row | undefined
-    return r ? { sessionId: r.session, markdown: r.markdown, createdAt: r.created_at, model: r.model, entryCount: r.entries } : null
+    return this.all<SessionDoc>('SELECT session sessionId, markdown, created_at createdAt, model, entries entryCount FROM docs WHERE session = ?', session)[0] ?? null
   }
 
-  saveDoc(doc: SessionDoc): void {
-    if (this.isDeleted(doc.sessionId)) return
-    this.sql('INSERT OR REPLACE INTO docs (session, markdown, created_at, model, entries) VALUES (?,?,?,?,?)').run(doc.sessionId, doc.markdown, doc.createdAt, doc.model, doc.entryCount)
+  saveDoc(d: SessionDoc): void {
+    if (!this.isDeleted(d.sessionId)) this.put('docs', { session: d.sessionId, markdown: d.markdown, created_at: d.createdAt, model: d.model, entries: d.entryCount })
   }
 
   questions(session: string): Question[] {
-    return (this.sql('SELECT * FROM questions WHERE session = ? ORDER BY created_at').all(session) as Row[]).map((r) => ({ id: r.id, sessionId: r.session, question: r.question, answer: r.answer, createdAt: r.created_at }))
+    return this.all('SELECT id, session sessionId, question, answer, created_at createdAt FROM questions WHERE session = ? ORDER BY created_at', session)
   }
 
   saveQuestion(q: Question): void {
-    if (this.isDeleted(q.sessionId)) return
-    this.sql('INSERT OR REPLACE INTO questions (id, session, question, answer, created_at) VALUES (?,?,?,?,?)').run(q.id, q.sessionId, q.question, q.answer, q.createdAt)
-  }
-
-  clearQuestions(session: string): void {
-    this.sql('DELETE FROM questions WHERE session = ?').run(session)
+    if (!this.isDeleted(q.sessionId)) this.put('questions', { id: q.id, session: q.sessionId, question: q.question, answer: q.answer, created_at: q.createdAt })
   }
 
   /* ---------------------------------------------------------------- plans */
 
   plan(project: string): PlanDoc | null {
-    const r = this.sql('SELECT data FROM plans WHERE project = ?').get(project) as Row | undefined
+    const r = this.one('SELECT data FROM plans WHERE project = ?', project)
     return r ? JSON.parse(r.data) : null
   }
 
@@ -625,90 +632,72 @@ export class Store {
       throw new Error('This plan changed. Check the latest tasks and try again.')
     }
     const updatedAt = Date.now()
-    this.sql('INSERT OR REPLACE INTO plans (project, data, updated_at) VALUES (?,?,?)').run(project, JSON.stringify(doc), updatedAt)
+    this.put('plans', { project, data: JSON.stringify(doc), updated_at: updatedAt })
     return updatedAt
   }
 
   plans(): ProjectPlan[] {
-    const rows = this.sql('SELECT project, data, updated_at FROM plans ORDER BY updated_at DESC').all() as Row[]
     const names = this.customNames()
     const nameFor = this.nameFor(names)
     const order = this.places().get(PROJECTS)
-    return rows.map((r): ProjectPlan => {
-      const mapped = !String(r.project).startsWith('draft:')
+    return this.all('SELECT project, data, updated_at FROM plans').map((r): ProjectPlan => {
+      const mapped = !r.project.startsWith('draft:')
       return {
-        projectId: r.project,
-        projectName: mapped ? nameFor(r.project) : (names.projects.get(r.project) ?? 'Untitled project'),
-        projectPath: mapped ? r.project : null,
-        mapped,
-        doc: JSON.parse(r.data) as PlanDoc,
-        updatedAt: r.updated_at,
+        projectId: r.project, projectName: mapped ? nameFor(r.project) : (names.project.get(r.project) ?? 'Untitled project'), projectPath: mapped ? r.project : null,
+        mapped, doc: JSON.parse(r.data), updatedAt: r.updated_at,
       }
     }).sort((a, b) => (order?.get(a.projectId) ?? -1) - (order?.get(b.projectId) ?? -1) || b.updatedAt - a.updatedAt)
   }
 
   createDraftPlan(id: string, name: string, doc: PlanDoc = EMPTY_PLAN): ProjectPlan {
-    const updatedAt = Date.now()
-    const clean = name.replace(/\s+/g, ' ').trim().slice(0, 120) || 'Untitled project'
-    this.transaction(() => {
-      this.sql('INSERT OR REPLACE INTO names (kind, id, name) VALUES (?, ?, ?)').run('project', id, clean)
-      this.sql('INSERT OR REPLACE INTO plans (project, data, updated_at) VALUES (?, ?, ?)').run(id, JSON.stringify(doc), updatedAt)
+    const projectName = cleanName(name) || 'Untitled project'
+    return this.transaction(() => {
+      this.rename('project', id, projectName)
+      return { projectId: id, projectName, projectPath: null, mapped: false, doc, updatedAt: this.savePlan(id, doc) }
     })
-    return { projectId: id, projectName: clean, projectPath: null, mapped: false, doc, updatedAt }
   }
 
-  private removeDraft(id: string): void {
+  private removePlan(id: string): void {
     this.sql('DELETE FROM plans WHERE project = ?').run(id)
-    this.sql("DELETE FROM names WHERE kind = 'project' AND id = ?").run(id)
     this.sql('DELETE FROM places WHERE list = ? AND id = ?').run(PROJECTS, id)
+    this.rename('project', id, '')
   }
 
   deleteDraftPlan(id: string): void {
-    this.transaction(() => this.removeDraft(id))
+    this.transaction(() => this.removePlan(id))
   }
 
-  mapPlanProject(draftId: string, folderPath: string): ProjectPlan {
+  mapPlanProject(draftId: string, folder: string): ProjectPlan {
     if (!draftId.startsWith('draft:')) throw new Error('Only draft plans can be mapped to a folder.')
-    if (draftId === folderPath) throw new Error('Choose a different target folder.')
     return this.transaction(() => {
       const draft = this.plan(draftId)
       if (!draft) throw new Error('That draft plan was not found.')
-      const existing = this.plan(folderPath)
-      const merged = mergePlanDocs(existing, draft)
-      const updatedAt = this.savePlan(folderPath, merged)
-      const draftName = (this.sql("SELECT name FROM names WHERE kind = 'project' AND id = ?").get(draftId) as Row | undefined)?.name as string | undefined
-      const existingName = (this.sql("SELECT name FROM names WHERE kind = 'project' AND id = ?").get(folderPath) as Row | undefined)?.name as string | undefined
-      if (!existingName && draftName && draftName !== projectName(folderPath)) {
-        this.sql('INSERT OR REPLACE INTO names (kind, id, name) VALUES (?, ?, ?)').run('project', folderPath, draftName)
-      }
-      this.removeDraft(draftId)
-      const names = this.customNames()
-      return {
-        projectId: folderPath,
-        projectName: this.nameFor(names)(folderPath),
-        projectPath: folderPath,
-        mapped: true,
-        doc: merged,
-        updatedAt,
-      }
+      const doc = mergePlanDocs(this.plan(folder), draft)
+      const updatedAt = this.savePlan(folder, doc)
+      const names = this.customNames().project
+      const name = names.get(draftId)
+      if (name && !names.has(folder) && name !== projectName(folder)) this.rename('project', folder, name)
+      this.removePlan(draftId)
+      return { projectId: folder, projectName: this.nameFor(this.customNames())(folder), projectPath: folder, mapped: true, doc, updatedAt }
     })
   }
 
   /* ------------------------------------------------------ project stories */
 
   storyRows(project: string): { id: string; createdAt: number; data: StoryData; edited: boolean }[] {
-    return (this.sql('SELECT s.*, (SELECT COUNT(*) FROM story_docs d WHERE d.story = s.id AND d.edited_at IS NOT NULL) edits FROM stories s WHERE project = ? ORDER BY created_at DESC').all(project) as Row[]).map((r) => ({ id: r.id, createdAt: r.created_at, data: JSON.parse(r.data), edited: r.edits > 0 }))
+    return this.all('SELECT s.*, (SELECT COUNT(*) FROM story_docs d WHERE d.story = s.id AND d.edited_at IS NOT NULL) edits FROM stories s WHERE project = ? ORDER BY created_at DESC', project)
+      .map((r) => ({ id: r.id, createdAt: r.created_at, data: JSON.parse(r.data), edited: r.edits > 0 }))
   }
 
   storyRow(id: string): { id: string; project: string; createdAt: number; data: StoryData } | null {
-    const r = this.sql('SELECT * FROM stories WHERE id = ?').get(id) as Row | undefined
+    const r = this.one('SELECT * FROM stories WHERE id = ?', id)
     return r ? { id: r.id, project: r.project, createdAt: r.created_at, data: JSON.parse(r.data) } : null
   }
 
   saveStory(id: string, project: string, createdAt: number, data: StoryData, docs: { kind: StoryDocKind; markdown: string }[]): void {
     this.transaction(() => {
-      this.sql('INSERT OR REPLACE INTO stories (id, project, created_at, data) VALUES (?,?,?,?)').run(id, project, createdAt, JSON.stringify(data))
-      for (const doc of docs) this.sql('INSERT OR REPLACE INTO story_docs (story, kind, markdown, written, edited_at) VALUES (?,?,?,?,NULL)').run(id, doc.kind, doc.markdown, doc.markdown)
+      this.put('stories', { id, project, created_at: createdAt, data: JSON.stringify(data) })
+      for (const doc of docs) this.put('story_docs', { story: id, kind: doc.kind, markdown: doc.markdown, written: doc.markdown, edited_at: null })
     })
   }
 
@@ -718,7 +707,7 @@ export class Store {
   }
 
   storyDocs(id: string): StoryDocRow[] {
-    return (this.sql('SELECT d.*, (SELECT COUNT(*) FROM story_revisions r WHERE r.story = d.story AND r.kind = d.kind) revisions FROM story_docs d WHERE story = ?').all(id) as Row[]).map((r) => ({ kind: r.kind, markdown: r.markdown, written: r.written, editedAt: r.edited_at, revisions: r.revisions }))
+    return this.all('SELECT kind, markdown, written, edited_at editedAt, (SELECT COUNT(*) FROM story_revisions r WHERE r.story = d.story AND r.kind = d.kind) revisions FROM story_docs d WHERE story = ?', id)
   }
 
   /** `written` collects everything Claude wrote, which is how your own edits are told apart. The version before is kept. */
@@ -726,15 +715,15 @@ export class Store {
     if (!this.storyRow(id)) return
     this.transaction(() => {
       this.sql('INSERT INTO story_revisions (story, kind, markdown, written, edited_at) SELECT story, kind, markdown, written, edited_at FROM story_docs WHERE story = ? AND kind = ?').run(id, kind)
-      this.sql('INSERT OR REPLACE INTO story_docs (story, kind, markdown, written, edited_at) VALUES (?,?,?,?,?)').run(id, kind, markdown, written, editedAt)
+      this.put('story_docs', { story: id, kind, markdown, written, edited_at: editedAt })
     })
   }
 
   undoStoryDoc(id: string, kind: StoryDocKind): boolean {
     return this.transaction(() => {
-      const last = this.sql('SELECT * FROM story_revisions WHERE story = ? AND kind = ? ORDER BY id DESC LIMIT 1').get(id, kind) as Row | undefined
+      const last = this.one('SELECT * FROM story_revisions WHERE story = ? AND kind = ? ORDER BY id DESC LIMIT 1', id, kind)
       if (!last) return false
-      this.sql('INSERT OR REPLACE INTO story_docs (story, kind, markdown, written, edited_at) VALUES (?,?,?,?,?)').run(id, kind, last.markdown, last.written, last.edited_at)
+      this.put('story_docs', { story: id, kind, markdown: last.markdown, written: last.written, edited_at: last.edited_at })
       this.sql('DELETE FROM story_revisions WHERE id = ?').run(last.id)
       return true
     })
@@ -742,65 +731,53 @@ export class Store {
 
   deleteStory(id: string): void {
     this.transaction(() => {
-      this.sql('DELETE FROM stories WHERE id = ?').run(id)
-      this.sql('DELETE FROM story_docs WHERE story = ?').run(id)
-      this.sql('DELETE FROM story_revisions WHERE story = ?').run(id)
+      for (const [table, column] of [['stories', 'id'], ['story_docs', 'story'], ['story_revisions', 'story']]) this.sql(`DELETE FROM ${table} WHERE ${column} = ?`).run(id)
     })
   }
 
   /** What Claude noted about a part of the history. Kept so a stopped or repeated run does not pay for it twice. */
   remembered(key: string): string | null {
-    const row = this.sql('SELECT value FROM story_cache WHERE key = ?').get(key) as Row | undefined
+    const row = this.one('SELECT value FROM story_cache WHERE key = ?', key)
     if (row) this.sql('UPDATE story_cache SET used_at = ? WHERE key = ?').run(Date.now(), key)
     return row?.value ?? null
   }
 
   projectPrs(project: string): { fetchedAt: number | null; prs: PullRequestNews[]; error: string | null } | null {
-    const row = this.sql('SELECT fetched_at, data, error FROM project_prs WHERE project = ?').get(project) as Row | undefined
-    if (!row) return null
-    try {
-      const ts = Number(row.fetched_at)
-      return { fetchedAt: ts > 0 ? ts : null, prs: JSON.parse(row.data as string) as PullRequestNews[], error: (row.error as string | null) ?? null }
-    } catch {
-      return null
-    }
+    const row = this.one('SELECT fetched_at, data, error FROM project_prs WHERE project = ?', project)
+    return row ? { fetchedAt: row.fetched_at || null, prs: parseList(row.data), error: row.error } : null
   }
 
   saveProjectPrs(project: string, prs: PullRequestNews[], error: string | null): number | null {
-    const prev = this.projectPrs(project)
-    const fetchedAt = error === null ? Date.now() : (prev?.fetchedAt ?? null)
-    this.sql('INSERT OR REPLACE INTO project_prs (project, fetched_at, data, error) VALUES (?, ?, ?, ?)').run(project, fetchedAt ?? 0, JSON.stringify(prs), error)
+    const fetchedAt = error === null ? Date.now() : (this.projectPrs(project)?.fetchedAt ?? null)
+    this.put('project_prs', { project, fetched_at: fetchedAt ?? 0, data: JSON.stringify(prs), error })
     return fetchedAt
   }
 
   /** Sessions touching commit/PR strings in command outputs (used to link git history back to Buildlog requests). */
   sessionCommandHistory(sessionIds: string[]): { session: string; entry: string; ts: number; command: string; output: string }[] {
-    if (!sessionIds.length) return []
-    const qs = sessionIds.map(() => '?').join(',')
-    return this.db
-      .prepare(`SELECT session, entry, ts, COALESCE(title, description, '') command, COALESCE(output, result, '') output FROM activities WHERE session IN (${qs}) AND (COALESCE(title, description, '') LIKE '%git %' OR COALESCE(output, result, '') LIKE '%pull/%' OR COALESCE(title, description, '') LIKE '%gh pr%')`)
-      .all(...sessionIds) as unknown as { session: string; entry: string; ts: number; command: string; output: string }[]
+    return this.all(`SELECT * FROM (SELECT session, entry, ts, COALESCE(title, description, '') command, COALESCE(output, result, '') output FROM activities WHERE session IN (SELECT value FROM json_each(?)))
+      WHERE command LIKE '%git %' OR output LIKE '%pull/%' OR command LIKE '%gh pr%'`, JSON.stringify(sessionIds))
   }
 
   remember(key: string, value: string): void {
-    this.sql('INSERT OR REPLACE INTO story_cache (key, value, used_at) VALUES (?,?,?)').run(key, value, Date.now())
+    this.put('story_cache', { key, value, used_at: Date.now() })
     this.sql('DELETE FROM story_cache WHERE used_at < ?').run(Date.now() - 180 * 86_400_000)
   }
 
   /** Sessions filed under other folders that changed files inside this one. */
   sessionsTouching(folder: string): { session: string; files: number }[] {
     const inside = `${folder.replace(/[\\%_]/g, '\\$&')}/%`
-    return this.sql("SELECT f.session, COUNT(DISTINCT f.path) files FROM files f JOIN sessions s ON s.id = f.session WHERE s.project <> ? AND f.path LIKE ? ESCAPE '\\' GROUP BY f.session").all(folder, inside) as unknown as { session: string; files: number }[]
+    return this.all("SELECT f.session, COUNT(DISTINCT f.path) files FROM files f JOIN sessions s ON s.id = f.session WHERE s.project <> ? AND f.path LIKE ? ESCAPE '\\' GROUP BY f.session", folder, inside)
   }
 
   /** Things Claude Code said about the account, kept next to the settings. */
   private note<T>(key: string): T | null {
-    const row = this.sql('SELECT value FROM settings WHERE key = ?').get(`claude:${key}`) as Row | undefined
+    const row = this.one('SELECT value FROM settings WHERE key = ?', `claude:${key}`)
     return row ? JSON.parse(row.value) : null
   }
 
   private saveNote(key: string, value: unknown): void {
-    this.sql('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(`claude:${key}`, JSON.stringify(value))
+    this.put('settings', { key: `claude:${key}`, value: JSON.stringify(value) })
   }
 
   limits = (): PlanLimits | null => this.note('limits')
@@ -823,7 +800,7 @@ export class Store {
   }
 
   settings(): Settings {
-    const saved = Object.fromEntries((this.sql("SELECT key, value FROM settings WHERE key NOT LIKE 'claude:%'").all() as Row[]).map((r) => [r.key, JSON.parse(r.value)]))
+    const saved = Object.fromEntries(this.all("SELECT key, value FROM settings WHERE key NOT LIKE 'claude:%'").map((r) => [r.key, JSON.parse(r.value)]))
     return {
       theme: 'system', startPage: 'plans', summary: true, autoSync: true, extraRoots: [], chat: DEFAULT_CHAT, chatModels: DEFAULT_MODELS,
       ...saved,
@@ -833,17 +810,17 @@ export class Store {
   }
 
   saveSettings(patch: Partial<Settings>): Settings {
-    for (const [key, value] of Object.entries(patch)) this.sql('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(key, JSON.stringify(value))
+    for (const [key, value] of Object.entries(patch)) this.put('settings', { key, value: JSON.stringify(value) })
     return this.settings()
   }
 
   info(): Omit<DataInfo, 'databaseBytes'> {
-    const count = (table: string) => (this.db.prepare(`SELECT COUNT(*) n FROM ${table}`).get() as Row).n as number
+    const count = (table: string): number => this.one(`SELECT COUNT(*) n FROM ${table}`)!.n
     return { databasePath: this.path, sessionCount: count('sessions'), entryCount: count('entries'), deletedCount: count('deleted') }
   }
 }
 
-export function projectName(path: string): string {
+function projectName(path: string): string {
   return basename(path.replace(/\\/g, '/')) || path || 'Unknown project'
 }
 
@@ -873,6 +850,4 @@ function mergeFiles(rows: Row[]): Row[] {
 }
 
 /** Every word has to be there, at least as the start of a word. Quotes are escaped, so nothing typed can break the query. */
-export function toMatch(query: string): string {
-  return searchTerms(query).map((term) => `"${term}"*`).join(' ')
-}
+const toMatch = (query: string): string => searchTerms(query).map((term) => `"${term}"*`).join(' ')

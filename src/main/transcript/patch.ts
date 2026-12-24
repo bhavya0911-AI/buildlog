@@ -45,8 +45,7 @@ export function fromHunks(hunks: Hunk[]): PatchInfo {
 
 export function fromContents(before: string, after: string): PatchInfo {
   // Very large files: counting is enough, a diff would stall the import.
-  if (before.length + after.length > 2_000_000) return { patch: null, additions: 0, deletions: 0, truncated: true }
-  const result = structuredPatch('a', 'b', before, after, '', '', { context: 3, timeout: 1500 })
+  const result = before.length + after.length > 2_000_000 ? null : structuredPatch('a', 'b', before, after, '', '', { context: 3, timeout: 1500 })
   if (!result) return { patch: null, additions: 0, deletions: 0, truncated: true }
   return fromHunks(result.hunks.map((h) => ({ ...h, lines: h.lines.filter((l) => !l.startsWith('\\')) })))
 }
@@ -57,7 +56,10 @@ export function fromNewFile(content: string): PatchInfo {
   return fromHunks([{ oldStart: 0, oldLines: 0, newStart: 1, newLines: lines.length, lines: lines.map((l) => `+${l}`) }])
 }
 
-/** Edits recorded without positions. The text is exact; the line numbers are unknown. */
-export function fromReplacement(before: string, after: string): PatchInfo {
-  return fromContents(before, after)
-}
+/** Several edits to one file, as one. */
+export const joinPatches = (parts: PatchInfo[]): PatchInfo => ({
+  patch: parts.map((p) => p.patch).filter(Boolean).join('\n') || null,
+  additions: parts.reduce((n, p) => n + p.additions, 0),
+  deletions: parts.reduce((n, p) => n + p.deletions, 0),
+  truncated: parts.some((p) => p.truncated),
+})

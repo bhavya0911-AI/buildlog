@@ -19,12 +19,8 @@ struct Look {
     if let p = o["lights"] as? [String: Double] { lights = CGPoint(x: p["x"] ?? 16, y: p["y"] ?? 18) }
   }
   var appearance: NSAppearance? { base == "dark" ? NSAppearance(named: .darkAqua) : base == "light" ? NSAppearance(named: .aqua) : nil }
-  static func color(_ hex: String) -> NSColor {
-    let n = Int(hex.dropFirst(), radix: 16) ?? 0xffffff
-    return NSColor(srgbRed: CGFloat(n >> 16 & 255) / 255, green: CGFloat(n >> 8 & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1)
-  }
   var color: NSColor {
-    let (light, dark) = (Look.color(light), Look.color(dark))
+    let (light, dark) = (rgb(light), rgb(dark))
     return NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light }
   }
 }
@@ -381,9 +377,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
       // Quitting ends Claude's work mid-way, so it is never done by accident.
       let alert = NSAlert()
       alert.alertStyle = .warning
-      alert.messageText = busy == 1 ? "Claude is still working in a session" : "Claude is still working in \(busy) sessions"
+      alert.messageText = busy == 1 ? "An agent is still working in a session" : "Agents are still working in \(busy) sessions"
       alert.informativeText = "Quitting stops it. What it has done so far is kept, and you can continue later."
-      alert.addButton(withTitle: "Quit and stop Claude")
+      alert.addButton(withTitle: busy == 1 ? "Quit and stop it" : "Quit and stop them")
       alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
       if alert.runModal() != .alertFirstButtonReturn {
         quitting = false

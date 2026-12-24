@@ -1,3 +1,4 @@
+import { errorText } from '@shared/error'
 import type { ProviderLimits } from '@shared/usage'
 import type { Host } from '../runtime/host'
 
@@ -18,22 +19,23 @@ const scope = globalThis as unknown as Record<string, unknown>
 
 /* ------------------------------------------------------------------ the page */
 
-type Handler = (...args: any[]) => unknown
-const handlers = new Map<string, Handler>()
+type Handlers = Record<string, (...args: any[]) => unknown>
+let handlers: Handlers = {}
 
-/** Answers one channel of `window.buildlog`. */
-export const handle = (channel: string, run: Handler): void => void handlers.set(channel, run)
+/** Answers the calls of `window.buildlog`, by name. */
+export const answerWith = (all: Handlers): void => void (handlers = all)
+/** Reaches the page's `onChanged` as 'changed', and so on. */
 export const send = (channel: string, payload: unknown): void => host.send(channel, JSON.stringify(payload) ?? 'null')
 
 scope.__request = (id: number, channel: string, args: string) => {
   void (async () => {
     try {
-      const run = handlers.get(channel)
+      const run = handlers[channel]
       if (!run) throw new Error(`Nothing answers "${channel}".`)
       const value = await run(...(JSON.parse(args) as unknown[]))
       host.reply(id, true, JSON.stringify(value) ?? '')
     } catch (error) {
-      host.reply(id, false, error instanceof Error ? error.message : String(error))
+      host.reply(id, false, errorText(error))
     }
   })()
 }

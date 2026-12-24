@@ -13,10 +13,9 @@ const ask = async (channel: string, args: unknown[]): Promise<any> => {
   if (answer[0] === '-') throw new Error(answer.slice(1))
   return answer.length > 1 ? JSON.parse(answer.slice(1)) : undefined
 }
-const call = (channel: string) => (...args: unknown[]) => ask(channel, args)
 
 const listeners = new Map<string, Set<(value: any) => void>>()
-const listen = <T>(channel: string) => (listener: (value: T) => void) => {
+const listen = (channel: string) => (listener: (value: any) => void) => {
   const set = listeners.get(channel) ?? new Set()
   listeners.set(channel, set.add(listener))
   return () => void set.delete(listener)
@@ -25,91 +24,21 @@ Object.defineProperty(window, '__buildlog', { value: (channel: string, value: un
   for (const listener of [...(listeners.get(channel) ?? [])]) listener(value)
 } })
 
-const api: BuildlogApi = {
+const own: Partial<BuildlogApi> = {
   platform: 'darwin',
   prefs: (window as any).__prefs ?? {},
-  savePrefs: call('save-prefs'),
-  listProjects: call('projects'),
-  arrange: call('arrange'),
-  renameSession: call('rename-session'),
-  renameProject: call('rename-project'),
-  deleteSession: call('delete-session'),
-  deleteProject: call('delete-project'),
-  restoreDeleted: call('restore-deleted'),
-  listEntries: call('entries'),
-  getEntry: call('entry'),
-  getT3Usage: call('t3-usage'),
-  getUsage: call('usage'),
-  getPlanLimits: call('plan-limits'),
-  getProviderLimits: call('provider-limits'),
-  search: call('search'),
-  searchSession: call('search-session'),
-  getSyncStatus: call('sync-status'),
-  syncNow: call('sync-now'),
-  getSettings: call('settings'),
-  updateSettings: call('update-settings'),
-  addRoot: call('add-root'),
-  getDataInfo: call('data-info'),
-  revealData: call('reveal-data'),
-  revealTranscript: call('reveal-transcript'),
-  getClaudeStatus: call('claude-status'),
-  getDoc: call('doc'),
-  estimateAi: call('estimate'),
-  generateDoc: call('generate-doc'),
-  listQuestions: call('questions'),
-  ask: call('ask'),
-  clearQuestions: call('clear-questions'),
-  cancelAi: call('cancel-ai'),
-  exportSession: call('export'),
-  projectTimeline: call('project-timeline'),
-  searchProject: call('search-project'),
-  getWhatsNew: call('whats-new'),
-  syncWhatsNew: call('sync-whats-new'),
-  getPlan: call('plan'),
-  getPlans: call('plans'),
-  savePlan: call('save-plan'),
-  createDraftPlan: call('create-draft-plan'),
-  renamePlanProject: call('rename-plan-project'),
-  deleteDraftPlan: call('delete-draft-plan'),
-  mapPlanProject: call('map-plan-project'),
   // The window waits for what was sent before it closes, so sending is enough.
   savePlanNow: (projectId, doc) => {
-    void ask('save-plan', [projectId, doc]).catch(() => {})
+    void ask('savePlan', [projectId, doc]).catch(() => {})
     return true
   },
-  storySetup: call('story-setup'),
-  estimateStory: call('story-estimate'),
-  generateStory: call('story-generate'),
-  getStory: call('story'),
-  getStorySources: call('story-sources'),
-  saveStorySection: call('story-save-section'),
-  undoStoryDoc: call('story-undo'),
-  rewriteStorySection: call('story-rewrite-section'),
-  writeInterviewNotes: call('story-interview'),
-  dismissStoryCheck: call('story-dismiss-check'),
-  deleteStory: call('story-delete'),
-  exportStory: call('story-export'),
-  listChats: call('chats'),
-  providerStatus: call('provider-status'),
-  connectProvider: call('connect-provider'),
-  providerModels: call('provider-models'),
-  startChat: call('start-chat'),
-  sendChat: call('send-chat'),
-  answerChat: call('answer-chat'),
-  stopChat: call('stop-chat'),
-  setChatOptions: call('chat-options'),
-  chatElsewhere: call('chat-elsewhere'),
-  chooseFolder: call('choose-folder'),
-  onChatEvent: listen('chat-event'),
-  onPlanLimits: listen('plan-limits'),
-  onProviderLimits: listen('provider-limits'),
-  onChanged: listen('changed'),
-  onPlanChanged: listen('plan-changed'),
-  onSyncStatus: listen('sync-status'),
-  onAiEvent: listen('ai-event'),
 }
-
-Object.defineProperty(window, 'buildlog', { value: Object.freeze(api) })
+/** Every other call goes to the function of that name in src/main/index.ts. `onChanged` hears what is sent as 'changed'. */
+const api = new Proxy(own as Record<string, unknown>, {
+  get: (known, name: string) => (known[name] ??= /^on[A-Z]/.test(name) ? listen(name[2]!.toLowerCase() + name.slice(3)) : (...args: unknown[]) => ask(name, args)),
+  set: () => false,
+})
+Object.defineProperty(window, 'buildlog', { value: api })
 
 /* ------------------------------------------------------------------ what a Mac window needs from its page */
 

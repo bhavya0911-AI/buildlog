@@ -1,19 +1,19 @@
 import type { SearchField, SessionMatch } from './types'
 
 /** Matches in a snippet are wrapped in these, so transcript text is never treated as markup. */
-export const MARK_START = '\u0001'
-export const MARK_END = '\u0002'
+const MARK_START = '\u0001'
+const MARK_END = '\u0002'
 
 /** How strongly each place counts, best first. A session's own name comes before all of them. */
 export const FIELD_RANK: Record<SearchField, number> = { request: 1, summary: 2, reply: 3, file: 4, command: 4 }
-export const TITLE_RANK = 0
+const TITLE_RANK = 0
 /** Every word is in the session's name and project name together, but not in the name alone. */
-export const TITLE_AND_PROJECT_RANK = 0.5
+const TITLE_AND_PROJECT_RANK = 0.5
 
 export const FIELD_LABEL: Record<SearchField, string> = {
   request: 'You asked',
-  summary: 'Claude did',
-  reply: 'Claude said',
+  summary: 'Summary',
+  reply: 'Reply',
   file: 'File',
   command: 'Command',
 }
@@ -58,7 +58,7 @@ interface Named {
   updatedAt: number
 }
 
-export interface RankedSession<S extends Named> {
+interface RankedSession<S extends Named> {
   session: S
   /** Lower is better: the session's name, then your request, Claude's summary, its reply, then files and commands. */
   rank: number

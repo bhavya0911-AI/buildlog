@@ -55,7 +55,7 @@ function inline(nodes: PlanNode[] = []): string {
 
 const indent = (text: string, by: string) => text.replace(/\n(?=[^\n])/g, `\n${by}`)
 
-export function blockMarkdown(node: PlanNode): string {
+function blockMarkdown(node: PlanNode): string {
   switch (node.type) {
     case 'paragraph': return inline(node.content)
     case 'heading': return `## ${inline(node.content)}`
@@ -71,11 +71,11 @@ export function blockMarkdown(node: PlanNode): string {
 
 const filled = (nodes: PlanNode[] = []) => nodes.filter((n) => n.type === 'horizontalRule' || plainText(n).trim())
 /** An item's own line, then its details directly below. */
-export const itemMarkdown = (item: PlanNode) => filled(item.content).map(blockMarkdown).join('\n')
+const itemMarkdown = (item: PlanNode) => filled(item.content).map(blockMarkdown).join('\n')
 export const itemTitle = (item: PlanNode) => plainText(filled(item.content)[0] ?? { type: 'paragraph' }).replace(/\s+/g, ' ').trim()
 export const itemDetails = (item: PlanNode) => filled(item.content).slice(1).map(blockMarkdown).join('\n\n')
 /** Only the task's own note paragraphs (excludes nested sub-lists so edits do not duplicate children). */
-export const itemNote = (item: PlanNode) => filled(item.content).slice(1).filter((n) => !LISTS.includes(n.type)).map(blockMarkdown).join('\n\n')
+const itemNote = (item: PlanNode) => filled(item.content).slice(1).filter((n) => !LISTS.includes(n.type)).map(blockMarkdown).join('\n\n')
 
 /** The items of a list that are still to do, with the path to each. */
 const openItems = (list: PlanNode, path: string) =>

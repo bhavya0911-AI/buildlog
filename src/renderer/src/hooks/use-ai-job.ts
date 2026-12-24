@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react'
+import { errorText } from '@/lib/notify'
 import type { StoryProgress } from '@shared/types'
 
 export type JobState =
@@ -45,9 +46,6 @@ export function stopJob(key: string): void {
   const now = jobs.get(key)
   if (now?.phase === 'running') void window.buildlog.cancelAi(now.jobId)
 }
-
-/** Errors from behind the page can arrive wrapped in the words of whatever carried them. */
-export const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
 
 /** One Claude run per key. `runs` goes up each time one ends, which is the cue to reload its result. */
 export function useAiJob(key: string) {
